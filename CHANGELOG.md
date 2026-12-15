@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.42.0
+
+Drivers: GT 710 / Kepler on Zorin 7.x — learn ChatGPT's winning path:
+
+- When `nvidia-dkms-470` fails to build (or desktop is on llvmpipe), **stop reinstalling 470**.
+- Purge the broken 470 stack, clear `blacklist nouveau`, reinstall Mesa Nouveau, refresh initramfs.
+- Still never install 535/550 on GT 710. Nouveau with HW GL (NV106) is success.
+
 ## 7.41.0
 
 Light-panel Quick Actions no longer look blank on Zorin after WebKit fallback:

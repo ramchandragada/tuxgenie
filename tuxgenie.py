@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.41.0"
+__version__ = "7.42.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -12964,6 +12964,10 @@ def _crisis_nvidia_collect() -> dict:
         # blocks every apt install/remove and leaves Electron apps on soft GL.
         ("dpkg_nv",   "dpkg -l 'nvidia-*' 2>/dev/null | head -40 || true"),
         ("dkms",      "dkms status 2>/dev/null | head -20 || true"),
+        ("dkms_log",  "tail -n 50 /var/lib/dkms/nvidia/*/build/make.log 2>/dev/null || true"),
+        ("nouveau_bl","modprobe -c 2>/dev/null | grep -E '^(blacklist|install|options)[[:space:]]+nouveau' || true; "
+                      "grep -RhsE 'blacklist[[:space:]]+nouveau' /etc/modprobe.d /usr/lib/modprobe.d "
+                      "/lib/modprobe.d 2>/dev/null || true"),
         ("dpkg_audit","dpkg --audit 2>/dev/null | head -20 || true"),
         ("uname",     "uname -r"),
         ("headers",   "dpkg -l \"linux-headers-$(uname -r)\" 2>/dev/null | tail -1 || true"),
@@ -13029,6 +13033,26 @@ def _nvidia_legacy_max470(results: dict) -> bool:
     return False
 
 
+def _nvidia_dkms_build_failed(results: dict) -> bool:
+    """True when nvidia DKMS failed to compile for this kernel."""
+    blob = " ".join([
+        results.get("dkms") or "",
+        results.get("dkms_log") or "",
+        results.get("dpkg_audit") or "",
+        results.get("dpkg_nv") or "",
+    ]).lower()
+    needles = (
+        "error!", "bad return", "build failed", "failed for",
+        "half configured", "not configured", "make.log",
+        "cannot find", "no such file",
+    )
+    return any(n in blob for n in needles)
+
+
+def _nouveau_is_blacklisted(results: dict) -> bool:
+    return "blacklist nouveau" in (results.get("nouveau_bl") or "").lower()
+
+
 def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
     plan = []
     gpu = (results.get("gpu") or "") + (results.get("driver_k") or "")
@@ -13040,6 +13064,19 @@ def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
     soft = _gl_is_software(results)
     broken = _broken_nvidia_apt_pkgs(results) if pm == "apt" else []
     legacy470 = _nvidia_legacy_max470(results) if pm == "apt" else False
+    dkms_fail = _nvidia_dkms_build_failed(results) if pm == "apt" else False
+    nouveau_bl = _nouveau_is_blacklisted(results)
+    # Legacy GT 710: Nouveau + HW GL is the fixed end-state (ChatGPT path).
+    # Modern GPUs on Nouveau still want ubuntu-drivers / proprietary.
+    if (
+        legacy470
+        and "nouveau" in mods
+        and "nvidia" not in mods
+        and not soft
+        and not broken
+        and not nouveau_bl
+    ):
+        return []
     nvidia_ok = (
         "NVIDIA-SMI" in smi
         and "failed" not in smi.lower()
@@ -13050,55 +13087,88 @@ def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
     if nvidia_ok:
         return []  # drivers already working (HW GL + healthy packages)
     if "nouveau" in mods and "nvidia" not in mods:
-        plan = []  # install proprietary below
+        plan = []  # install proprietary below (modern GPUs) or Nouveau repair
 
     if pm == "apt" and legacy470:
-        # GT 710 / Kepler: 470 is the only proprietary driver. Do NOT install 535/550.
-        kver = (results.get("uname") or "").strip() or "$(uname -r)"
-        hdr_ok = "ii" in ((results.get("headers") or "")[:3])
-        if not hdr_ok:
+        # GT 710 / Kepler: never install 535/550. When 470 DKMS is broken or the
+        # desktop is on llvmpipe, prefer Nouveau (proven on Zorin 7.x) instead of
+        # endless --reinstall of nvidia-dkms-470 that cannot build.
+        use_nouveau = soft or bool(broken) or dkms_fail or nouveau_bl
+        if use_nouveau:
+            purge_names = list(broken)
+            for p in (
+                "nvidia-driver-470",
+                "nvidia-dkms-470",
+                "nvidia-kernel-common-470",
+            ):
+                if p not in purge_names:
+                    purge_names.append(p)
+            pkgs = " ".join(shlex.quote(p) for p in purge_names)
             plan.append((
-                "Install kernel headers so NVIDIA 470 DKMS can build",
-                f"sudo apt-get update -q && sudo apt-get install -y "
-                f"linux-headers-{kver} build-essential dkms",
-                "moderate",
-                "nvidia-dkms-470 must compile against this kernel. Missing headers "
-                "is the usual reason Additional Drivers looks fine but modules fail.",
-            ))
-        if broken:
-            # Reconfigure / reinstall 470 — do not purge-and-jump to a newer branch.
-            pkgs = " ".join(shlex.quote(p) for p in broken)
-            plan.append((
-                "Repair half-configured NVIDIA 470 packages (legacy GPU)",
+                "Remove broken NVIDIA 470 so Nouveau can drive the GPU",
+                f"sudo apt-get purge -y {pkgs}; "
                 f"sudo dpkg --configure -a || true; "
-                f"sudo apt-get -y -f install || true; "
-                f"sudo apt-get install -y --reinstall nvidia-dkms-470 nvidia-driver-470 || "
-                f"sudo apt-get install -y --reinstall {pkgs}",
+                f"sudo apt-get -y -f install || true",
                 "moderate",
-                "This GPU (e.g. GeForce GT 710) only supports proprietary driver 470. "
-                "Additional Drivers already selected it — the module just failed to "
-                "build for this kernel. Reinstall rebuilds DKMS; do not switch to 535+.",
+                "GT 710 / Kepler: proprietary 470 failed to build for this kernel "
+                "(common on Zorin 7.x). Purging the half-broken 470 stack unblocks "
+                "apt and lets open-source Nouveau take over. Do NOT install 535/550.",
+            ))
+            plan.append((
+                "Clear Nouveau blacklist left by proprietary NVIDIA",
+                "sudo rm -f /etc/modprobe.d/nvidia-installer-disable-nouveau.conf "
+                "/etc/modprobe.d/blacklist-nvidia-nouveau.conf "
+                "/etc/modprobe.d/nvidia-graphics-drivers.conf 2>/dev/null || true; "
+                "for f in /etc/modprobe.d/*.conf /usr/lib/modprobe.d/*.conf; do "
+                "[ -f \"$f\" ] || continue; "
+                "sudo sed -i '/blacklist[[:space:]]\\+nouveau/d' \"$f\" 2>/dev/null || true; "
+                "done; "
+                "modprobe -c 2>/dev/null | grep -E '^(blacklist|install)[[:space:]]+nouveau' || "
+                "echo 'Nouveau not blacklisted'",
+                "moderate",
+                "nvidia-driver packages often leave 'blacklist nouveau'. Until that "
+                "line is gone, the open driver cannot load after reboot.",
+            ))
+            plan.append((
+                "Reinstall Mesa Nouveau stack and refresh initramfs",
+                "sudo apt-get install -y --reinstall libgl1-mesa-dri libglx-mesa0 "
+                "xserver-xorg-video-nouveau mesa-utils && "
+                "sudo update-initramfs -u && sudo update-grub || true",
+                "moderate",
+                "Restores the open GL stack, then rebuilds boot images so the next "
+                "boot loads Nouveau instead of a missing proprietary module.",
+            ))
+            plan.append((
+                "Reboot required — then verify Nouveau acceleration",
+                "echo 'Reboot now (sudo reboot). After login run: "
+                "lspci -nnk | grep -A3 -Ei VGA; glxinfo -B | grep -E "
+                "\"Accelerated|OpenGL renderer\". Expect: Kernel driver nouveau, "
+                "Accelerated yes, renderer NV106/GK208 — not llvmpipe. "
+                "Do not install nvidia-driver-535/550 on GT 710.'",
+                "safe",
+                "Hardware acceleration returns only after reboot with Nouveau loaded.",
             ))
         else:
+            # Clean machine, not yet soft-GL: headers + 470 still OK to try once.
+            kver = (results.get("uname") or "").strip() or "$(uname -r)"
+            hdr_ok = "ii" in ((results.get("headers") or "")[:3])
+            if not hdr_ok:
+                plan.append((
+                    "Install kernel headers so NVIDIA 470 DKMS can build",
+                    f"sudo apt-get update -q && sudo apt-get install -y "
+                    f"linux-headers-{kver} build-essential dkms",
+                    "moderate",
+                    "nvidia-dkms-470 must compile against this kernel.",
+                ))
             plan.append((
-                "Rebuild / reinstall NVIDIA 470 for this kernel",
+                "Install NVIDIA 470 for this legacy GPU",
                 "sudo apt-get update -q && "
-                "sudo apt-get install -y --reinstall nvidia-dkms-470 nvidia-driver-470 && "
+                "sudo apt-get install -y nvidia-dkms-470 nvidia-driver-470 && "
                 "sudo dkms autoinstall || true",
                 "moderate",
-                "Keeps the recommended 470 driver (last proprietary for GT 710 / Kepler). "
-                "Reboot after. If the build still fails, this kernel is too new for 470 — "
-                "use Nouveau or boot an older kernel; 535/550 will not drive this GPU.",
+                "Last proprietary driver for GT 710 / Kepler. If DKMS fails on a "
+                "newer kernel, use the Nouveau path instead — never 535/550.",
             ))
-        plan.append((
-            "Explain Nouveau fallback if 470 still won't build",
-            "echo 'If nvidia-dkms-470 still fails after reboot: this kernel may be too "
-            "new for legacy 470. Options: (1) Software & Updates → Additional Drivers → "
-            "Nouveau (open source), or (2) boot an older kernel from GRUB. "
-            "Do NOT install nvidia-driver-535/550 — they do not support GT 710.'",
-            "safe",
-            "Honest fallback for Kepler cards when DKMS cannot compile.",
-        ))
     elif pm == "apt":
         # Modern GPUs: clear broken packages, then recommended / current branch.
         if broken:
