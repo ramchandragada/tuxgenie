@@ -1797,6 +1797,12 @@ class TestUnifiedShell:
         assert 'add_class("tg-ask")' in src
         assert "entry:focus" in src
         assert "no charcoal strip" in src
+        # Zorin blank tiles: theme label color must lose to USER CSS + Pango ink
+        assert "STYLE_PROVIDER_PRIORITY_USER" in src
+        assert "button.tg-tile label" in src
+        assert "button.tg-ask label" in src
+        assert 'foreground="#102028"' in src
+        assert "blank Quick Actions" in src or "Zorin dark themes" in src
 
     def test_gui_system_pulse_shape(self):
         p = tg.gui_system_pulse()

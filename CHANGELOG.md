@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.41.0
+
+Light-panel Quick Actions no longer look blank on Zorin after WebKit fallback:
+
+- Zorin / Adwaita-dark themes paint button *labels* near-white; we force light card backgrounds, so tiles showed as empty rounded boxes.
+- CSS now sets `button.tg-tile label` / `button.tg-ask label` colors at USER priority (beats the desktop theme).
+- Tile title/tip use explicit Pango `foreground=` (same approach as Disk/PC meters, which already worked).
+
 ## 7.40.0
 
 Left panel Quick Actions no longer clip on Zorin (40% deck):

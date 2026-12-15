@@ -24,7 +24,7 @@ import sys
 import threading
 
 APP_ID = "com.tuxgenie.TuxGenie"
-VERSION = "7.40.0"
+VERSION = "7.41.0"
 # WebKitGTK routinely eats multiple GB of RSS. On small PCs (Mint XFCE thin
 # clients, ≤8 GB laptops) prefer the GTK button deck unless the user forces
 # the modern panel with TUXGENIE_FORCE_WEBKIT=1. Also skip WebKit when
@@ -1978,6 +1978,7 @@ class UnifiedShell:
                   color: #8aa0ac;
                 }
                 button.tg-ask {
+                  background-image: none;
                   background-color: #0a8a96;
                   color: #ffffff;
                   border: none;
@@ -1985,35 +1986,60 @@ class UnifiedShell:
                   padding: 8px 16px;
                   font-weight: bold;
                 }
+                button.tg-ask label,
+                button.tg-ask * {
+                  color: #ffffff;
+                }
                 button.tg-ask:hover {
+                  background-image: none;
                   background-color: #087a85;
                 }
                 button.tg-pulse {
+                  background-image: none;
                   background-color: #ffffff;
                   border: 1px solid #d5e3ea;
                   border-radius: 12px;
                   padding: 8px 6px;
                   color: #102028;
                 }
+                button.tg-pulse label,
+                button.tg-pulse * {
+                  color: #102028;
+                }
                 button.tg-pulse:hover {
+                  background-image: none;
                   background-color: #e8f6f7;
                   border-color: #0a8a96;
                 }
                 button.tg-pulse.tg-warn {
                   border-color: #c45c12;
                 }
+                /* Zorin / Adwaita-dark: theme paints button *labels* near-white
+                   while we force a light card - tiles look empty. Override
+                   label + image color explicitly (Pango markup is backup). */
                 button.tg-tile {
+                  background-image: none;
                   background-color: #ffffff;
                   border: 1px solid #d5e3ea;
                   border-radius: 12px;
                   padding: 6px 8px;
                   color: #102028;
                 }
+                button.tg-tile label,
+                button.tg-tile * {
+                  color: #102028;
+                }
+                button.tg-tile image {
+                  color: #0a8a96;
+                  -gtk-icon-style: symbolic;
+                }
                 button.tg-tile:hover {
+                  background-image: none;
                   background-color: #e8f6f7;
                   border-color: #0a8a96;
                 }
                 button.tg-mode-on {
+                  background-image: none;
                   background-color: #d7eef0;
                   border-color: #0a8a96;
                   font-weight: bold;
@@ -2021,8 +2047,11 @@ class UnifiedShell:
                 """
             )
             screen = self.Gdk.Screen.get_default()
+            # USER beats APPLICATION so Zorin theme label colors cannot blank tiles.
+            priority = getattr(
+                self.Gtk, "STYLE_PROVIDER_PRIORITY_USER", 800)
             self.Gtk.StyleContext.add_provider_for_screen(
-                screen, css, self.Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+                screen, css, priority
             )
         except Exception:
             pass
@@ -2702,10 +2731,26 @@ class UnifiedShell:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             l1 = Gtk.Label()
             l1.set_xalign(0)
-            l1.set_markup("<b>%s</b>" % a["label"].replace("&", "&amp;"))
-            l2 = Gtk.Label(label=a.get("tip") or "")
+            # Explicit foreground — Zorin dark themes leave inherited label
+            # color white on our white cards (blank Quick Actions).
+            l1.set_markup(
+                '<span foreground="#102028" weight="bold">%s</span>'
+                % a["label"].replace("&", "&amp;")
+            )
+            tip = (a.get("tip") or "").replace("&", "&amp;")
+            l2 = Gtk.Label()
             l2.set_xalign(0)
             l2.set_line_wrap(True)
+            try:
+                l2.set_max_width_chars(36)
+            except Exception:
+                pass
+            if tip:
+                l2.set_markup(
+                    '<span foreground="#5c7380" size="small">%s</span>' % tip
+                )
+            else:
+                l2.set_text("")
             box.pack_start(l1, False, False, 0)
             box.pack_start(l2, False, False, 0)
             row.pack_start(box, True, True, 0)
@@ -2973,7 +3018,10 @@ class UnifiedShell:
             meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
             title = Gtk.Label()
             title.set_xalign(0)
-            title.set_markup("<b>%s</b>" % name.replace("&", "&amp;"))
+            title.set_markup(
+                '<span foreground="#102028" weight="bold">%s</span>'
+                % name.replace("&", "&amp;")
+            )
             sub = Gtk.Label()
             sub.set_xalign(0)
             sub.set_line_wrap(True)
