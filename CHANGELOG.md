@@ -1,5 +1,14 @@
 # Changelog
 
+## 7.51.0
+
+[12] Check for Updates — recover from apt archive 404s:
+
+- After a successful `apt-get update`, mirrors sometimes advertise a `.deb` that is already gone (classic 404 on security.ubuntu.com).
+- TuxGenie now refreshes indexes and retries once with `--fix-missing`, preferring IPv4 when the failure showed an IPv6 address.
+- Clearer message than "still pending" when the mirror race persists.
+
+## 7.50.0
 ## 7.50.0
 
 Closed-loop Linux fixer architecture (Waves 1–5):

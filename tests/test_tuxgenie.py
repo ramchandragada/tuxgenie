@@ -1709,6 +1709,16 @@ class TestUpdateHonesty:
     def test_other_remaining_is_pending(self):
         assert tg._classify_apt_upgrade("some output", ["foo/... [upgradable ...]"]) == "pending"
 
+    def test_archive_404_is_fetch_not_vague_pending(self):
+        out = ("E: Failed to fetch http://security.ubuntu.com/ubuntu/pool/main/d/dpkg/"
+               "dpkg_1.22.6ubuntu6.7_amd64.deb  404  Not Found [IP: 2620:2d::1 80]\n"
+               "E: Unable to fetch some archives, maybe run apt-get update "
+               "or try with --fix-missing?\n")
+        rem = ["dpkg/noble-security 1.22.6ubuntu6.7 amd64 [upgradable from: 1.22.6ubuntu6.6]"]
+        assert tg._classify_apt_upgrade(out, rem) == "fetch"
+        assert tg._apt_archive_fetch_failed(out) is True
+        assert tg._apt_fetch_used_ipv6(out) is True
+
     def test_lock_error_remaining_is_busy_not_pending(self):
         remaining = [
             "E: Could not get lock /var/lib/dpkg/lock-frontend. "

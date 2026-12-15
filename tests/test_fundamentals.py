@@ -2192,8 +2192,23 @@ class TestUpdateCheckFundamentals:
         assert "timeout=3600" in src
         assert "_wait_pkg_mgr" in src
         assert "_apt_list_upgradable" in src
+        assert "_apt_run_upgrade_resilient" in src
         # Autoremove only after a successful upgrade — never on top of a live apt.
         assert "if _rc == 0" in src
+
+    def test_apt_404_fetch_retry_helpers(self):
+        blob = (
+            "Err:1 http://security.ubuntu.com/ubuntu noble-security/main amd64 dpkg "
+            "amd64 1.22.6ubuntu6.7\n"
+            "  404  Not Found [IP: 2620:2d:4002:1::101 80]\n"
+            "E: Unable to fetch some archives, maybe run apt-get update "
+            "or try with --fix-missing?\n"
+        )
+        assert tg._apt_archive_fetch_failed(blob) is True
+        assert tg._apt_fetch_used_ipv6(blob) is True
+        assert tg._apt_archive_fetch_failed("0 upgraded, 0 newly installed") is False
+        rem = ["dpkg/noble-security 1.22.6ubuntu6.7 amd64 [upgradable from: 1.22.6ubuntu6.6]"]
+        assert tg._classify_apt_upgrade(blob, rem) == "fetch"
 
     def test_lock_errors_are_busy_not_pending(self):
         remaining = [

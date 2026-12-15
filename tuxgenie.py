@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.50.0"
+__version__ = "7.51.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -8594,6 +8594,54 @@ def _apt_sim_phased_and_held(text: str) -> dict:
     return {"phased": phased, "held": held}
 
 
+def _apt_archive_fetch_failed(blob: str) -> bool:
+    """True when apt listed packages but the .deb download 404'd (mirror race)."""
+    b = (blob or "").lower()
+    if "unable to fetch some archives" in b:
+        return True
+    if "404" in b and ("not found" in b or "failed to fetch" in b):
+        return True
+    if "failed to fetch" in b and "not found" in b:
+        return True
+    return False
+
+
+def _apt_fetch_used_ipv6(blob: str) -> bool:
+    """apt error lines often show [IP: 2620:2d:…] when IPv6 was used."""
+    return bool(re.search(r"\[IP:\s*[0-9a-fA-F:]*:[0-9a-fA-F:]+", blob or ""))
+
+
+def _apt_run_upgrade_resilient(sudo_pw, *, timeout: int = 3600):
+    """Upgrade once; on archive 404, refresh indexes (prefer IPv4) and retry.
+
+    Ubuntu/Zorin mirrors sometimes advertise a version whose .deb was already
+    rotated — classic '404 Not Found' right after a successful apt-get update.
+    One refresh + --fix-missing (and ForceIPv4 when the failure was IPv6)
+    clears it for most users without asking them to re-run [12] blindly.
+    Returns (rc, combined_stdout, combined_stderr, retried).
+    """
+    rc, out, err = run_cmd_live(
+        "sudo apt-get upgrade -y", sudo_password=sudo_pw, timeout=timeout)
+    blob = (out or "") + "\n" + (err or "")
+    if rc == 0 or not _apt_archive_fetch_failed(blob):
+        return rc, out or "", err or "", False
+
+    use_v4 = _apt_fetch_used_ipv6(blob)
+    info("Download hit a missing package file on the mirror (common race). "
+         "Refreshing package lists and retrying…")
+    if use_v4:
+        info("Previous attempt used IPv6 — retrying over IPv4.")
+        upd = "sudo apt-get -o Acquire::ForceIPv4=true update -q"
+        upg = ("sudo apt-get -o Acquire::ForceIPv4=true upgrade -y "
+               "--fix-missing")
+    else:
+        upd = "sudo apt-get update -q"
+        upg = "sudo apt-get upgrade -y --fix-missing"
+    run_cmd_live(upd, sudo_password=sudo_pw, timeout=180)
+    rc2, out2, err2 = run_cmd_live(upg, sudo_password=sudo_pw, timeout=timeout)
+    return rc2, (out or "") + "\n" + (out2 or ""), (err or "") + "\n" + (err2 or ""), True
+
+
 def _classify_apt_upgrade(upgrade_output: str, remaining: list) -> str:
     """Report an apt upgrade honestly. Given the upgrade command's output and the
     packages STILL upgradable afterwards, return one of:
@@ -8602,6 +8650,7 @@ def _classify_apt_upgrade(upgrade_output: str, remaining: list) -> str:
       'done'    — nothing left, genuinely fully updated
       'phased'  — held back by Ubuntu's gradual (phased) rollout
       'held'    — kept back (need extra packages added/removed)
+      'fetch'   — archive 404 / unable to fetch (mirror race; retry update)
       'pending' — still upgradable for some other reason
     Prevents the misleading 'System fully updated' when updates are still pending,
     and the equally misleading 'N updates still pending' when apt list failed
@@ -8620,6 +8669,8 @@ def _classify_apt_upgrade(upgrade_output: str, remaining: list) -> str:
         return "phased"
     if "kept back" in blob:
         return "held"
+    if _apt_archive_fetch_failed(upgrade_output or ""):
+        return "fetch"
     return "pending"
 
 
@@ -8707,8 +8758,8 @@ def feat_updates(backend, bctx, slog):
                 return
             if ch in ('y', 'yes'):
                 print(f"\n  {CYAN}▶ Installing updates… this can take a while.{R}")
-                _rc, up_out, up_err = run_cmd_live(
-                    "sudo apt-get upgrade -y", sudo_password=sudo_pw, timeout=3600)
+                _rc, up_out, up_err, _retried = _apt_run_upgrade_resilient(
+                    sudo_pw, timeout=3600)
                 up_blob = (up_out or "") + "\n" + (up_err or "")
                 # Autoremove needs the lock — never start it on top of a live
                 # (or just-killed) upgrade; that is what produced false "pending".
@@ -8735,6 +8786,13 @@ def feat_updates(backend, bctx, slog):
                          "and had to be stopped." + extra)
                     print(f"  {DIM}Large upgrades can take a long time; nothing was marked failed.{R}")
                     print(f"  {DIM}Run [12] Check for Updates again; apt will continue.{R}")
+                elif status == "fetch":
+                    warn(f"{len(remaining)} update(s) still could not download "
+                         "(mirror returned 404 even after a refresh).")
+                    print(f"  {DIM}This is usually a short Ubuntu mirror glitch, not a broken PC.{R}")
+                    print(f"  {DIM}Wait a few minutes and run [12] again — or:{R}")
+                    print(f"  {CYAN}sudo apt-get -o Acquire::ForceIPv4=true update "
+                          f"&& sudo apt-get upgrade -y --fix-missing{R}")
                 elif status == "phased":
                     warn(f"{len(remaining)} update(s) are being rolled out gradually by "
                          f"Ubuntu (\"phased updates\") and are held back for now.")
