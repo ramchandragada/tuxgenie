@@ -398,6 +398,31 @@ class TestRemoveAppsFundamentals:
         by_num = {row[0]: row for row in tg.MENU_ITEMS}
         assert "78" in by_num and callable(by_num["78"][-1])
 
+    def test_apt_remove_succeeds_despite_unrelated_nvidia_dkms(self, monkeypatch, capsys):
+        # Real Zorin/Ubuntu failure mode: purge removes the app, then apt exits
+        # 100 while configuring a broken nvidia-dkms for the current kernel.
+        noise = (
+            "Removing thorium-browser (138.0)...\n"
+            "Setting up nvidia-dkms-470 ...\n"
+            "Error! Bad return status for module build on kernel: 7.0.0-44-generic\n"
+            "dpkg: error processing package nvidia-dkms-470 (--configure):\n"
+            " 2 not fully installed or removed.\n"
+            "Errors were encountered while processing:\n"
+            " nvidia-dkms-470\n"
+            " nvidia-driver-470\n"
+        )
+        assert tg._apt_unrelated_dpkg_noise(noise)
+        assert "nvidia-dkms-470" in tg._extract_failed_dpkg_pkgs(noise)
+        monkeypatch.setattr(tg, "_dpkg_installed", lambda _p: False)
+        assert tg._app_remove_succeeded("apt", "thorium-browser", 100, out=noise)
+        assert tg._report_app_remove_result(
+            "Thorium Browser", "apt", "thorium-browser", 100, out=noise) is True
+        out = capsys.readouterr().out.lower()
+        assert "removed" in out
+        assert "nvidia" in out or "broken" in out
+        monkeypatch.setattr(tg, "_dpkg_installed", lambda _p: True)
+        assert tg._app_remove_succeeded("apt", "thorium-browser", 100, out=noise) is False
+
     def test_system_pkg_filter_hides_runtimes_keeps_apps(self):
         # Runtimes / toolchains / shared sub-packages must be hidden from the
         # Remove-Apps list; real user apps must stay visible.

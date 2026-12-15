@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.38.0
+
+Honest app uninstall when apt is blocked by broken NVIDIA DKMS:
+
+- After Remove Apps / `remove-app`, judge success by whether the package is **gone** — not by apt's exit code alone.
+- Apt often exits 100 after a successful purge while configuring unrelated half-broken packages (`nvidia-dkms-470` on Zorin/Ubuntu kernels). That used to show "Couldn't remove …" even when the app was already gone.
+- When that happens: confirm the app was removed, list the broken packages, and point to `drivers` / "fix broken nvidia packages".
+
 ## 7.37.0
 
 World-class Wave 1 (fixer trust — no offline AI push):

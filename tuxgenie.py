@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.37.0"
+__version__ = "7.38.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -5494,6 +5494,100 @@ def _dpkg_installed(pkg: str) -> bool:
 
 _dpkg_status_installed = _dpkg_installed
 
+
+def _apt_unrelated_dpkg_noise(text: str) -> bool:
+    """True when apt/dpkg failed on a *different* half-configured package
+    (classic: nvidia-dkms after a successful purge of something else)."""
+    t = (text or "").lower()
+    if not t:
+        return False
+    markers = (
+        "not fully installed or removed",
+        "errors were encountered while processing",
+        "dependency problems - leaving unconfigured",
+        "dependency problems prevent configuration",
+        "package post-installation script subprocess returned error",
+        "bad return status for module build",
+    )
+    return any(m in t for m in markers)
+
+
+def _extract_failed_dpkg_pkgs(text: str) -> list:
+    """Package names listed under 'Errors were encountered while processing:'."""
+    text = text or ""
+    names = []
+    m = re.search(
+        r"Errors were encountered while processing:\s*((?:\s+[^\n]+)+)",
+        text, re.IGNORECASE)
+    if m:
+        for ln in m.group(1).splitlines():
+            pkg = ln.strip().rstrip("*")
+            if pkg and re.fullmatch(r"[a-z0-9][a-z0-9+._:-]*", pkg, re.I):
+                names.append(pkg)
+    # Fallback: nvidia-dkms / nvidia-driver lines in configure failures.
+    for m2 in re.finditer(
+            r"dpkg:\s+error processing package\s+([a-z0-9][a-z0-9+._:-]*)",
+            text, re.I):
+        if m2.group(1) not in names:
+            names.append(m2.group(1))
+    return names[:8]
+
+
+def _warn_unrelated_apt_dpkg_noise(out: str = "", err: str = "") -> None:
+    """Explain that remove/install hit a broken *other* package (often NVIDIA DKMS)."""
+    text = f"{out or ''}\n{err or ''}"
+    if not _apt_unrelated_dpkg_noise(text):
+        print(f"  {DIM}Apt still reported an error afterward — often a different "
+              f"broken package. Type {BOLD}drivers{R}{DIM} or ask "
+              f"\"fix broken packages\".{R}")
+        return
+    failed = _extract_failed_dpkg_pkgs(text)
+    warn("Your app is gone, but apt is blocked by other broken packages:")
+    if failed:
+        for p in failed:
+            print(f"   {DIM}•{R} {BOLD}{p}{R}")
+    else:
+        print(f"   {DIM}• half-configured packages (often nvidia-dkms / drivers){R}")
+    if any("nvidia" in p.lower() or "dkms" in p.lower() for p in failed) or \
+            "nvidia" in text.lower() or "dkms" in text.lower():
+        print(f"  {DIM}NVIDIA driver modules failed to build for this kernel — "
+              f"every apt install/remove will keep showing this until drivers are fixed.{R}")
+        print(f"  {DIM}Next: type {BOLD}drivers{R}{DIM}  ·  or ask "
+              f"\"fix broken nvidia packages\"{R}")
+    else:
+        print(f"  {DIM}Next: type {BOLD}drivers{R}{DIM} or ask "
+              f"\"fix broken packages\" "
+              f"(sudo dpkg --configure -a / apt -f install).{R}")
+
+
+def _app_remove_succeeded(method: str, target: str, rc: int,
+                          out: str = "", err: str = "") -> bool:
+    """True when the target app is actually gone — even if apt exit≠0 because of
+    unrelated dpkg configure failures (nvidia-dkms, etc.)."""
+    method = (method or "").lower()
+    if method == "apt":
+        return not _dpkg_installed(target)
+    if method == "snap":
+        return rc == 0 or not _snap_installed(target)
+    if method == "flatpak":
+        return rc == 0 or not _flatpak_installed(target)
+    return rc == 0
+
+
+def _report_app_remove_result(name: str, method: str, target: str, rc: int,
+                              out: str = "", err: str = "") -> bool:
+    """Print success/failure for an uninstall; return True if the app is gone."""
+    if _app_remove_succeeded(method, target, rc, out, err):
+        ok(f"{name} removed.")
+        if method == "apt" and rc != 0:
+            _warn_unrelated_apt_dpkg_noise(out, err)
+        return True
+    warn(f"Couldn't remove {name} (exit {rc}).")
+    if method == "apt" and _apt_unrelated_dpkg_noise(f"{out or ''}\n{err or ''}"):
+        print(f"  {DIM}Apt also reported broken packages — type {BOLD}drivers{R}{DIM} "
+              f"or ask \"fix broken packages\" after checking the app is still listed.{R}")
+    return False
+
 def _snap_installed(name: str) -> bool:
     try:
         r = subprocess.run(["snap", "list", name],
@@ -6200,13 +6294,22 @@ def try_passthrough(user_input, session_log, backend=None, bctx=None):
             except KeyboardInterrupt:
                 return True
         rc, _out, _err = run_cmd_live(rm_cmd, sudo_password=sudo_pw, timeout=600)
-        if rc == 0:
-            ok(f"{label} removed.")
-        elif rc in (130, 143) or (rc == -1 and "Cancelled" in (_err or "")):
+        if rc in (130, 143) or (rc == -1 and "Cancelled" in (_err or "")):
             pass                     # user cancelled (Ctrl-C / signal) — just stop
         else:
-            err(f"Couldn't remove {label} (exit code {rc}). Try a terminal, or type "
-                f"{BOLD}!!{R} to ask the AI to investigate.")
+            # Phrase path label is the package/snap/flatpak id. Detect method from
+            # the command so nvidia-dkms exit-100 after a real purge is not a lie.
+            _m = ("apt" if "apt" in rm_cmd else
+                  "snap" if "snap " in rm_cmd else
+                  "flatpak" if "flatpak " in rm_cmd else "")
+            if _m:
+                _report_app_remove_result(label, _m, label, rc,
+                                          out=_out or "", err=_err or "")
+            elif rc == 0:
+                ok(f"{label} removed.")
+            else:
+                err(f"Couldn't remove {label} (exit code {rc}). Try a terminal, or type "
+                    f"{BOLD}!!{R} to ask the AI to investigate.")
         session_log.append({"command": rm_cmd, "rc": rc, "source": "app-remove"})
         return True
 
@@ -15502,19 +15605,20 @@ def cli_remove_app_ref(ref, bctx):
     print(f"  {DIM}$ {cmd}{R}")
     pw = get_or_cache_sudo_password() if root else None
     try:
-        rc, _, err_out = run_cmd_live(cmd, sudo_password=pw, timeout=900)
+        rc, out, err_out = run_cmd_live(cmd, sudo_password=pw, timeout=900)
     except KeyboardInterrupt:
         warn("Cancelled.")
         return False
     if rc in (130, 143) or (rc == -1 and "Cancelled" in (err_out or "")):
         warn("Cancelled.")
         return False
-    if rc == 0:
-        ok(f"{chosen['name']} removed.")
+    # Apt often exits 100 after a successful purge when *other* packages
+    # (nvidia-dkms, etc.) fail to configure — judge by whether the app is gone.
+    if _report_app_remove_result(chosen["name"], chosen["method"], chosen["target"],
+                                 rc, out=out or "", err=err_out or ""):
         _offer_leftover_cleanup([chosen])
         _history_append(f"Remove {chosen['name']}", "remove_apps")
         return True
-    warn(f"Couldn't remove {chosen['name']} (exit {rc}).")
     return False
 
 
@@ -15647,15 +15751,14 @@ def _run_remove_picker(bctx):
                 sudo_state["pw"] = get_or_cache_sudo_password()
             pw = sudo_state["pw"]
         try:
-            rc, _, err_out = run_cmd_live(cmd, sudo_password=pw, timeout=900)
+            rc, out, err_out = run_cmd_live(cmd, sudo_password=pw, timeout=900)
         except KeyboardInterrupt:
             warn("Cancelled. Skipping remaining app(s)."); return
         if rc in (130, 143) or (rc == -1 and "Cancelled" in (err_out or "")):
             warn("Cancelled. Skipping remaining app(s)."); return
-        if rc == 0:
-            ok(f"{e['name']} removed."); removed.append(e)
-        else:
-            warn(f"Couldn't remove {e['name']} (exit {rc}).")
+        if _report_app_remove_result(e["name"], e["method"], e["target"],
+                                     rc, out=out or "", err=err_out or ""):
+            removed.append(e)
 
     if removed:
         _offer_leftover_cleanup(removed)
