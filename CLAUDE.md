@@ -124,6 +124,10 @@ finish the task on Claude — paid, so only after an explicit "yes"
   under software GL / missing drivers or low free RAM. Crisis mode forces the
   light GTK deck (`TUXGENIE_LITE` + `TUXGENIE_LIGHT_DECK`); never skip
   `tuxgenie-app` just because the PC is broken (that is when users open it).
+- **Not a terminal replacement.** Escape hatch: `term` / “Open system terminal”
+  for vim/htop. Do not chase bash/TUI parity inside the live pane.
+- **Cloud AI for repair.** Do not push offline/local models as the recovery path
+  when free cloud keys die — steer to another free cloud key (or Claude w/ consent).
 - Recommends: `python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-vte-2.91`,
   `gir1.2-webkit2-4.1` (WebKit optional — GTK button deck fallback).
 - Approvals (`y/n`) stay in the live terminal pane.
