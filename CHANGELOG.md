@@ -1,6 +1,15 @@
 # Changelog
 
+## 7.39.0
+
+Drivers: clear broken NVIDIA DKMS before install (Zorin / Ubuntu):
+
+- Detect half-configured `nvidia-dkms*` / `nvidia-driver*` packages that block every apt command.
+- Drivers playbook now purges those first, then runs `ubuntu-drivers autoinstall` (or a modern driver).
+- Still treats software GL (llvmpipe) as "not OK" even if `nvidia-smi` prints a banner — fixes blank Electron UI (Aspera Hub buttons, etc.) without changing those apps.
+
 ## 7.38.0
+
 
 Honest app uninstall when apt is blocked by broken NVIDIA DKMS:
 

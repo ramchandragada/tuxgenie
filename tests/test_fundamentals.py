@@ -1020,9 +1020,51 @@ class TestCrisisPlaybookFundamentals:
             "nvidia_smi": "NVIDIA-SMI 535.54.03",
             "modules": "nvidia",
             "ubuntu_drv": "",
+            "glx": "OpenGL renderer string: NVIDIA GeForce GTX",
+            "dpkg_nv": "ii  nvidia-driver-535",
+            "dpkg_audit": "",
             "secure": "",
         }
         assert tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"}) == []
+
+    def test_nvidia_plan_clears_broken_dkms_before_install(self):
+        # Zorin / Ubuntu: half-configured nvidia-dkms-470 blocks apt and leaves
+        # Electron apps (Aspera Hub, etc.) with blank buttons on soft GL.
+        results = {
+            "gpu": "01:00.0 VGA compatible controller: NVIDIA Corporation",
+            "driver_k": "Kernel driver in use: nvidia",
+            "nvidia_smi": "NVIDIA-SMI has failed because it couldn't communicate",
+            "modules": "",
+            "ubuntu_drv": "driver   : nvidia-driver-535 - distro non-free recommended",
+            "glx": "OpenGL renderer string: llvmpipe (LLVM 15.0.7)",
+            "dpkg_nv": "iF  nvidia-dkms-470  470.256.02\niU  nvidia-driver-470  470.256.02",
+            "dpkg_audit": "The following packages are only half configured:\n nvidia-dkms-470",
+            "dkms": "",
+            "secure": "SecureBoot disabled",
+        }
+        assert "nvidia-dkms-470" in tg._broken_nvidia_apt_pkgs(results)
+        plan = tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"})
+        assert plan
+        assert "remove --purge" in plan[0][1] and "nvidia-dkms-470" in plan[0][1]
+        assert any("ubuntu-drivers" in row[1] for row in plan)
+        for _d, cmd, _r, _w in plan:
+            assert not tg.is_dangerous(cmd), cmd
+
+    def test_nvidia_plan_when_smi_ok_but_soft_gl(self):
+        results = {
+            "gpu": "NVIDIA Corporation",
+            "driver_k": "nvidia",
+            "nvidia_smi": "NVIDIA-SMI 470.256.02",
+            "modules": "nvidia",
+            "ubuntu_drv": "driver   : nvidia-driver-535 - distro non-free recommended",
+            "glx": "OpenGL renderer string: llvmpipe",
+            "dpkg_nv": "ii  nvidia-driver-470",
+            "dpkg_audit": "",
+            "secure": "",
+        }
+        plan = tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"})
+        assert plan and any("ubuntu-drivers" in row[1] or "nvidia-driver" in row[1]
+                            for row in plan)
 
     def test_bad_update_plan_fixes_packages(self):
         results = {

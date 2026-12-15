@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.38.0"
+__version__ = "7.39.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -12960,7 +12960,40 @@ def _crisis_nvidia_collect() -> dict:
         ("ubuntu_drv","ubuntu-drivers devices 2>/dev/null | head -20 || true"),
         ("glx",       "glxinfo 2>/dev/null | grep -iE 'renderer|vendor' | head -5 || true"),
         ("secure",    "mokutil --sb-state 2>/dev/null || true"),
+        # Half-configured nvidia-dkms (common on Zorin/Ubuntu after a kernel bump)
+        # blocks every apt install/remove and leaves Electron apps on soft GL.
+        ("dpkg_nv",   "dpkg -l 'nvidia-*' 2>/dev/null | head -40 || true"),
+        ("dkms",      "dkms status 2>/dev/null | head -20 || true"),
+        ("dpkg_audit","dpkg --audit 2>/dev/null | head -20 || true"),
     ])
+
+
+def _broken_nvidia_apt_pkgs(results: dict) -> list:
+    """Package names that are half-configured / broken and block apt (nvidia*)."""
+    found, seen = [], set()
+
+    def _add(name: str):
+        n = (name or "").strip().rstrip("*")
+        if not n or not re.fullmatch(r"nvidia[\w.+-]*", n, re.I):
+            return
+        if n not in seen:
+            seen.add(n)
+            found.append(n)
+
+    for ln in (results.get("dpkg_nv") or "").splitlines():
+        # dpkg -l: status(2) name … — second status char not 'i'/'n' = broken/half
+        m = re.match(r"^([a-zA-Z]{2})\s+(nvidia[\w.+-]*)\b", ln.strip())
+        if m and m.group(1)[1].lower() not in ("i", "n"):
+            _add(m.group(2))
+    for ln in (results.get("dpkg_audit") or "").splitlines():
+        for m in re.finditer(r"\b(nvidia[\w.+-]*)\b", ln, re.I):
+            _add(m.group(1))
+    return found[:12]
+
+
+def _gl_is_software(results: dict) -> bool:
+    glx = (results.get("glx") or "").lower()
+    return any(s in glx for s in ("llvmpipe", "softpipe", "swrast", "software rasterizer"))
 
 
 def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
@@ -12971,18 +13004,33 @@ def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
     smi = results.get("nvidia_smi") or ""
     mods = (results.get("modules") or "").lower()
     pm = (bctx.get("pkg_mgr") or "apt").strip()
-    nvidia_ok = "NVIDIA-SMI" in smi and "failed" not in smi.lower() and "not found" not in smi.lower()
+    soft = _gl_is_software(results)
+    broken = _broken_nvidia_apt_pkgs(results) if pm == "apt" else []
+    nvidia_ok = (
+        "NVIDIA-SMI" in smi
+        and "failed" not in smi.lower()
+        and "not found" not in smi.lower()
+        and not soft
+        and not broken
+    )
     if nvidia_ok:
-        return []  # drivers already working
+        return []  # drivers already working (HW GL + healthy packages)
     if "nouveau" in mods and "nvidia" not in mods:
+        plan = []  # install proprietary below
+    # Apt cannot install a new driver while half-configured nvidia-dkms* exists —
+    # clear those first (Zorin 18 / Ubuntu after a kernel bump; Electron blank UI).
+    if pm == "apt" and broken:
+        pkgs = " ".join(shlex.quote(p) for p in broken)
         plan.append((
-            "Note: open-source Nouveau is loaded (NVIDIA proprietary not active)",
-            "true",  # no-op marker — we'll use a real cmd below
-            "safe",
-            "Nouveau is fine for basic display but weak for games/CUDA. Next steps install proprietary drivers.",
+            "Clear broken NVIDIA packages blocking apt",
+            f"sudo apt-get -y remove --purge {pkgs} || "
+            f"sudo dpkg --remove --force-remove-reinstreq {pkgs}; "
+            f"sudo apt-get -y -f install || true",
+            "moderate",
+            "Half-configured nvidia-dkms / nvidia-driver packages make every apt "
+            "command fail and leave apps on software rendering (blank buttons, "
+            "missing text). Clearing them unblocks Drivers / Updates.",
         ))
-        # Remove the no-op — replace with real install
-        plan = []
     if pm == "apt":
         if "driver" in (results.get("ubuntu_drv") or "").lower():
             plan.append((
