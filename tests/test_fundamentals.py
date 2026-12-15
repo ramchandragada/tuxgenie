@@ -1107,6 +1107,47 @@ class TestCrisisPlaybookFundamentals:
         # HW GL via Nouveau already → playbook stays quiet (nothing to fix).
         assert tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"}) == []
 
+    def test_closed_loop_outcome_and_strategy_circuit_breaker(self, monkeypatch, tmp_path):
+        # Wave 1: Nouveau HW GL is success without nvidia-smi.
+        monkeypatch.setattr(tg, "_crisis_gl_is_software_fresh", lambda: False)
+        assert tg._crisis_outcome_ok(
+            "nvidia", {"gpu": "NVIDIA GT 710", "nvidia_smi": "command not found"}) is True
+        monkeypatch.setattr(tg, "_crisis_gl_is_software_fresh", lambda: True)
+        assert tg._crisis_outcome_ok(
+            "nvidia", {"gpu": "NVIDIA GT 710", "nvidia_smi": "command not found"}) is False
+
+        # Wave 2: failed purge_nouveau → older_kernel next.
+        monkeypatch.setattr(tg, "STRATEGY_LEDGER", str(tmp_path / "ledger.json"))
+        tg._strategy_record("nvidia", "purge_nouveau", ok=False, note="still_broken_after_reboot")
+        results = {
+            "gpu": "GK208B [GeForce GT 710]",
+            "driver_k": "nvidia",
+            "nvidia_smi": "failed",
+            "modules": "",
+            "ubuntu_drv": "nvidia-driver-470",
+            "glx": "llvmpipe",
+            "dpkg_nv": "iF  nvidia-dkms-470",
+            "dpkg_audit": "half configured nvidia-dkms-470",
+            "dkms": "Error! Bad return",
+            "dkms_log": "Error! Bad return",
+            "nouveau_bl": "blacklist nouveau",
+            "uname": "7.0.0-44-generic",
+            "headers": "ii  linux-headers-7.0.0-44-generic",
+        }
+        assert tg._nvidia_pick_strategy(results) == "older_kernel"
+        plan = tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"})
+        blob = " ".join(row[1] for row in plan)
+        assert "purge" not in blob
+        assert "GRUB" in blob or "kernel" in blob.lower()
+        assert "install -y nvidia-driver-535" not in blob
+
+        # Wave 4: pending verify success clears and records.
+        tg._strategy_set_pending("nvidia", "purge_nouveau")
+        monkeypatch.setattr(tg, "_crisis_gl_is_software_fresh", lambda: False)
+        msg = tg._crisis_check_pending_verify("nvidia")
+        assert "Verified" in msg
+        assert "nvidia" not in tg._strategy_ledger_load().get("pending_verify", {})
+
     def test_nvidia_plan_when_smi_ok_but_soft_gl(self):
         results = {
             "gpu": "NVIDIA Corporation GA106",
@@ -1313,7 +1354,7 @@ class TestLocalPlaybookFundamentals:
         })
         monkeypatch.setattr(tg, "_health_issue_collect",
                             lambda u: {"vbox_mod": "", "secure_boot": "SecureBoot disabled"})
-        monkeypatch.setattr(tg, "_apply_approved_plan", lambda *a, **k: (0, False))
+        monkeypatch.setattr(tg, "_apply_approved_plan", lambda *a, **k: (0, False, False))
 
         def _cap(*a, **k):
             asked.append("offer")
@@ -1342,7 +1383,7 @@ class TestLocalPlaybookFundamentals:
         })
         monkeypatch.setattr(tg, "_health_issue_collect",
                             lambda u: {"vbox_mod": "", "secure_boot": "SecureBoot disabled"})
-        monkeypatch.setattr(tg, "_apply_approved_plan", lambda *a, **k: (0, False))
+        monkeypatch.setattr(tg, "_apply_approved_plan", lambda *a, **k: (0, False, False))
         monkeypatch.setattr(
             tg, "_r",
             lambda *a, **k: "virtualbox.service loaded failed failed LSB: VirtualBox")
@@ -1375,8 +1416,8 @@ class TestLocalPlaybookFundamentals:
         monkeypatch.setattr("builtins.input", lambda *_a, **_k: "q")
         monkeypatch.setattr(tg, "run_cmd_live", lambda *a, **k: ran.append(a[0]) or (0, "", ""))
         plan = [("Unblock Wi-Fi", "sudo rfkill unblock wifi", "safe", "radio off")]
-        applied, aborted = tg._apply_approved_plan(plan, [], source="test")
-        assert applied == 0 and aborted is True
+        applied, aborted, early = tg._apply_approved_plan(plan, [], source="test")
+        assert applied == 0 and aborted is True and early is False
         assert ran == []
 
     def test_crisis_q_does_not_start_ai(self, monkeypatch):
@@ -1384,8 +1425,10 @@ class TestLocalPlaybookFundamentals:
         monkeypatch.setattr(tg, "_crisis_audio_collect", lambda: {"pactl_sink": ""})
         monkeypatch.setattr(tg, "_crisis_audio_build_plan", lambda *_a, **_k: [
             ("Restart PipeWire", "true", "safe", "no sinks")])
-        monkeypatch.setattr(tg, "_apply_approved_plan", lambda *a, **k: (0, True))
+        monkeypatch.setattr(tg, "_apply_approved_plan", lambda *a, **k: (0, True, False))
         monkeypatch.setattr(tg, "_leftover_crisis", lambda *a, **k: True)
+        monkeypatch.setattr(tg, "_crisis_outcome_ok", lambda *a, **k: False)
+        monkeypatch.setattr(tg, "_crisis_check_pending_verify", lambda *a, **k: "")
         monkeypatch.setattr(tg, "fix_engine", lambda *a, **k: called.append("fix"))
         tg._run_crisis_playbook("audio", object(), {"pkg_mgr": "apt"}, [])
         assert called == []
@@ -1407,11 +1450,15 @@ class TestLocalPlaybookFundamentals:
         monkeypatch.setattr(tg, "_r", lambda *a, **k: "100% packet loss")
         assert tg._leftover_crisis("wifi", {"ping_ip": "100% packet loss"}, 0, ["x"]) is True
         assert tg._leftover_crisis("wifi", {"ping_ip": "bytes from 8.8.8.8"}, 0, ["x"]) is False
+        # Wave 1: HW GL clears leftover even without nvidia-smi (Nouveau success).
+        monkeypatch.setattr(tg, "_crisis_gl_is_software_fresh", lambda: False)
         assert tg._leftover_crisis(
             "nvidia",
-            {"gpu": "NVIDIA GT 710", "nvidia_smi": "NVIDIA-SMI 535"},
+            {"gpu": "NVIDIA GT 710", "nvidia_smi": "command not found"},
             0, ["x"],
         ) is False
+        # Soft GL + no proprietary = leftover (still broken).
+        monkeypatch.setattr(tg, "_crisis_gl_is_software_fresh", lambda: True)
         monkeypatch.setattr(tg, "_r", lambda *a, **k: "command not found")
         assert tg._leftover_crisis(
             "nvidia",

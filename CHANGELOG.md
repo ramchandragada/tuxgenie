@@ -1,5 +1,16 @@
 # Changelog
 
+## 7.50.0
+
+Closed-loop Linux fixer architecture (Waves 1–5):
+
+- **Outcome ontology** — success is user-visible state (nvidia: HW GL via glxinfo / Nouveau, not nvidia-smi alone).
+- **Strategy graph** — ranked NVIDIA strategies with a 72h circuit breaker so losing branches cannot loop forever.
+- **Re-probe** — mid-plan outcome checks; multi-round crisis runner rebuilds after a failed strategy.
+- **Reboot phase** — `pending_verify` across sessions; auto-check on start / Drivers.
+- **Fresh AI handoff** — re-collect + “strategies already tried” before fix_engine (no stale scan).
+
+## 7.42.0
 ## 7.42.0
 
 Drivers: GT 710 / Kepler on Zorin 7.x — learn ChatGPT's winning path:

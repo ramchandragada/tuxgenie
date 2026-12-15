@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.42.0"
+__version__ = "7.50.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -439,6 +439,8 @@ PREV_VER_BAK = os.path.join(CFG_DIR, "tuxgenie.bak")   # last-known-good backup
 DATA_DIR     = os.path.expanduser("~/.local/share/tuxgenie")
 SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
 BACKUPS_DIR  = os.path.join(DATA_DIR, "backups")
+# Closed-loop fixer: strategy attempts + reboot pending_verify (Wave 2/4).
+STRATEGY_LEDGER = os.path.join(DATA_DIR, "strategy_ledger.json")
 
 for _d in (CFG_DIR, DATA_DIR, SESSIONS_DIR, BACKUPS_DIR):
     os.makedirs(_d, exist_ok=True)
@@ -8381,7 +8383,7 @@ def feat_health(backend, bctx, slog):
     if plan:
         print(f"\n  {CYAN}{BOLD}Safe fixes ready{R}  "
               f"{DIM}({len(plan)} — each shown before it runs){R}\n")
-        applied, aborted = _apply_approved_plan(plan, slog, source="health")
+        applied, aborted, _early = _apply_approved_plan(plan, slog, source="health")
     else:
         info("No safe automatic fix for this exact issue yet.")
         aborted = False
@@ -9712,7 +9714,7 @@ def feat_rollback(backend, bctx, current_slog):
     if plan:
         print(f"\n  {CYAN}{BOLD}Safe automatic undo steps{R}  "
               f"{DIM}({len(plan)} — each shown before it runs){R}\n")
-        applied, aborted = _apply_approved_plan(plan, current_slog, source="rollback")
+        applied, aborted, _early = _apply_approved_plan(plan, current_slog, source="rollback")
         if aborted:
             info("Stopped. Remaining undo steps were not sent to AI.")
             return
@@ -11735,14 +11737,17 @@ def show_history():
 
 # ── Shared safe-plan apply (Slow-PC + Phase B crisis playbooks) ───────────────
 
-def _apply_approved_plan(plan, slog, source="playbook"):
+def _apply_approved_plan(plan, slog, source="playbook", *,
+                         outcome_check=None):
     """Interactive y/s/a/q approval loop for [(desc, cmd, risk, reason), ...].
-    Returns (applied_count, aborted). aborted is True on q / Ctrl+C — callers
-    must not start AI after an explicit stop."""
+    Returns (applied_count, aborted, early_fixed).
+    early_fixed is True when outcome_check() became true mid-plan (Wave 3).
+    aborted is True on q / Ctrl+C — callers must not start AI after that."""
     if not plan:
-        return 0, False
+        return 0, False, False
     applied = 0
     aborted = False
+    early_fixed = False
     i = 0
     while i < len(plan):
         desc, cmd, risk, reason = plan[i]
@@ -11783,6 +11788,7 @@ def _apply_approved_plan(plan, slog, source="playbook"):
                 break
         if aborted:
             break
+        stop_batch = False
         for desc2, cmd2, _risk2, _reason2 in batch:
             print(f"  {CYAN}▶ Applying: {desc2}{R}")
             pw = sudo_pw if cmd2.lstrip().startswith("sudo") else None
@@ -11795,11 +11801,24 @@ def _apply_approved_plan(plan, slog, source="playbook"):
                 _action_log_append(cmd2, rc, source)
             else:
                 warn(f"{desc2} — didn't complete (exit {rc}).")
+                slog.append({"command": cmd2, "rc": rc, "source": source})
+            # Wave 3: re-observe — stop if the user-visible outcome is already OK.
+            if callable(outcome_check):
+                try:
+                    if outcome_check():
+                        early_fixed = True
+                        ok("Symptom cleared — stopping remaining steps.")
+                        stop_batch = True
+                        break
+                except Exception:
+                    pass
+        if stop_batch or early_fixed:
+            break
         if apply_rest:
             break
         i += 1
         print()
-    return applied, aborted
+    return applied, aborted, early_fixed
 
 
 def _handoff_ai_if_needed(backend, bctx, slog, prompt, needed,
@@ -11945,29 +11964,227 @@ def _leftover_slow_pc(results=None, applied=0, plan=None) -> bool:
     return _df_critical_full(_r("df -P / /boot /home /var 2>/dev/null") or "")
 
 
-def _leftover_crisis(kind, results, applied, plan) -> bool:
-    """Re-probe the original crisis symptom. Skip AI if it is gone."""
+# ── Closed-loop fixer (Waves 1–5) ─────────────────────────────────────────────
+# Outcome ontology + strategy ledger + reboot pending_verify + fresh AI handoff.
+# Goal: beat ChatGPT on common crises by re-observing and flipping strategies.
+
+_STRATEGY_COOLDOWN_H = 72  # hours before a failed strategy may be retried
+
+
+def _strategy_ledger_load() -> dict:
+    try:
+        with open(STRATEGY_LEDGER) as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            data.setdefault("attempts", {})
+            data.setdefault("pending_verify", {})
+            return data
+    except Exception:
+        pass
+    return {"attempts": {}, "pending_verify": {}}
+
+
+def _strategy_ledger_save(data: dict) -> None:
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(STRATEGY_LEDGER, "w") as f:
+            json.dump(data, f, indent=2)
+        try:
+            os.chmod(STRATEGY_LEDGER, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
+
+
+def _strategy_failed_set(kind: str) -> set:
+    """Strategies for this crisis that failed recently (circuit breaker)."""
+    data = _strategy_ledger_load()
+    out = set()
+    now = datetime.datetime.now()
+    for row in (data.get("attempts") or {}).get(kind) or []:
+        if row.get("ok"):
+            continue
+        try:
+            ts = datetime.datetime.strptime(row.get("ts") or "", "%Y-%m-%dT%H:%M:%S")
+        except Exception:
+            continue
+        age_h = (now - ts).total_seconds() / 3600.0
+        if age_h <= _STRATEGY_COOLDOWN_H:
+            sid = (row.get("strategy") or "").strip()
+            if sid:
+                out.add(sid)
+    return out
+
+
+def _strategy_record(kind: str, strategy: str, ok: bool, note: str = "") -> None:
+    if not kind or not strategy:
+        return
+    data = _strategy_ledger_load()
+    attempts = data.setdefault("attempts", {}).setdefault(kind, [])
+    attempts.append({
+        "strategy": strategy,
+        "ok": bool(ok),
+        "ts": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "note": (note or "")[:200],
+    })
+    data["attempts"][kind] = attempts[-40:]
+    _strategy_ledger_save(data)
+
+
+def _strategy_set_pending(kind: str, strategy: str, expect: str = "hw_gl") -> None:
+    data = _strategy_ledger_load()
+    data.setdefault("pending_verify", {})[kind] = {
+        "strategy": strategy,
+        "expect": expect,
+        "ts": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    _strategy_ledger_save(data)
+
+
+def _strategy_clear_pending(kind: str) -> None:
+    data = _strategy_ledger_load()
+    pv = data.get("pending_verify") or {}
+    if kind in pv:
+        del pv[kind]
+        data["pending_verify"] = pv
+        _strategy_ledger_save(data)
+
+
+def _crisis_gl_is_software_fresh() -> bool:
+    """Uncached soft-GL check for outcome gates (do not trust pulse cache)."""
+    global _GL_RENDERER_CACHE
+    _GL_RENDERER_CACHE = None
+    try:
+        soft, _ = gl_renderer_info()
+        return bool(soft)
+    except Exception:
+        return False
+
+
+def _crisis_outcome_ok(kind: str, results: dict = None) -> bool:
+    """Wave 1 — user-visible success, not 'package installed'."""
     results = results or {}
     if kind == "wifi":
         if _ping_ok(results.get("ping_ip") or ""):
-            return False
-        return not _ping_ok(_r("ping -c2 -W2 8.8.8.8 2>&1 || true"))
+            return True
+        return _ping_ok(_r("ping -c2 -W2 8.8.8.8 2>&1 || true"))
     if kind == "nvidia":
         gpu = (results.get("gpu") or "") + (results.get("driver_k") or "")
         if not re.search(r"nvidia", gpu, re.I):
-            return False
-        if _nvidia_smi_ok(results.get("nvidia_smi") or ""):
-            return False
-        return not _nvidia_smi_ok(_r("nvidia-smi 2>&1 | head -20 || true"))
+            # Fresh lspci if scan omitted GPU text.
+            gpu = _r("lspci -nn 2>/dev/null | grep -iE 'VGA|3D|Display' || true")
+            if not re.search(r"nvidia", gpu or "", re.I):
+                return True  # not an NVIDIA machine
+        # Success = hardware GL (Nouveau OR proprietary), not nvidia-smi alone.
+        if not _crisis_gl_is_software_fresh():
+            return True
+        smi = results.get("nvidia_smi") or _r("nvidia-smi 2>&1 | head -20 || true")
+        if _nvidia_smi_ok(smi) and not _crisis_gl_is_software_fresh():
+            return True
+        return False
     if kind == "audio":
-        orig = (results.get("pactl_sink") or "").strip()
-        had_none = not orig or orig in ("(no output)", "(error)")
-        now = (_r("pactl list short sinks 2>/dev/null || true") or "").strip()
-        if had_none:
-            return not now or now in ("(no output)", "(error)")
         mute = (_r("pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null || true") or "").lower()
-        return "yes" in mute
-    return bool(plan) and applied == 0
+        if "yes" in mute:
+            return False
+        sinks = (_r("pactl list short sinks 2>/dev/null || true") or "").strip()
+        return bool(sinks) and sinks not in ("(no output)", "(error)")
+    if kind == "bad_update":
+        failed = _parse_failed_units(
+            _r("systemctl --failed --plain --no-legend --no-pager 2>/dev/null"))
+        return not failed
+    if kind == "dualboot":
+        return True  # advisory playbook — leftover handled lightly
+    return False
+
+
+def _leftover_crisis(kind, results, applied, plan) -> bool:
+    """Re-probe via outcome ontology. Skip AI when the symptom is gone."""
+    results = results or {}
+    try:
+        # Prefer live GL / ping probes inside outcome_ok; keep GPU identity from scan.
+        return not bool(_crisis_outcome_ok(kind, results))
+    except Exception:
+        return bool(plan) and applied == 0
+
+
+def _nvidia_pick_strategy(results: dict) -> str:
+    """Wave 2 — ranked strategies with circuit breaker from the ledger."""
+    failed = _strategy_failed_set("nvidia")
+    soft = _gl_is_software(results)
+    broken = _broken_nvidia_apt_pkgs(results)
+    legacy = _nvidia_legacy_max470(results)
+    dkms_fail = _nvidia_dkms_build_failed(results)
+    nouveau_bl = _nouveau_is_blacklisted(results)
+    crisis = soft or bool(broken) or dkms_fail or nouveau_bl
+
+    if legacy:
+        if crisis:
+            if "purge_nouveau" not in failed:
+                return "purge_nouveau"
+            if "older_kernel" not in failed:
+                return "older_kernel"
+            return "exhausted"
+        if "rebuild_dkms" not in failed:
+            return "rebuild_dkms"
+        if "purge_nouveau" not in failed:
+            return "purge_nouveau"
+        return "exhausted"
+
+    if broken and "clear_broken" not in failed:
+        return "clear_broken"
+    if "autoinstall" not in failed:
+        return "autoinstall"
+    return "exhausted"
+
+
+def _strategy_needs_reboot(strategy: str) -> bool:
+    return strategy in ("purge_nouveau", "rebuild_dkms", "clear_broken", "autoinstall")
+
+
+def _crisis_check_pending_verify(kind: str) -> str:
+    """Wave 4 — on start/drivers: verify after reboot. Returns status message or ''."""
+    data = _strategy_ledger_load()
+    pending = (data.get("pending_verify") or {}).get(kind)
+    if not pending:
+        return ""
+    strategy = pending.get("strategy") or ""
+    if _crisis_outcome_ok(kind, {}):
+        _strategy_record(kind, strategy, ok=True, note="verified_after_reboot")
+        _strategy_clear_pending(kind)
+        _mem_record_fix(
+            f"{kind} crisis ({strategy})",
+            [f"strategy:{strategy}", "verified after reboot"],
+        )
+        return f"Verified: {kind} looks fixed after reboot ({strategy})."
+    # Still broken after reboot — mark strategy failed so we flip next time.
+    _strategy_record(kind, strategy, ok=False, note="still_broken_after_reboot")
+    _strategy_clear_pending(kind)
+    return f"Still broken after reboot — will try the next strategy for {kind}."
+
+
+def _crisis_fresh_ai_prompt(kind: str, collect_fn, build_fn, bctx: dict,
+                            ai_focus: str, applied: int,
+                            strategies_tried: list) -> str:
+    """Wave 5 — hand off with a fresh scan + strategies already tried."""
+    fresh = {}
+    try:
+        fresh = collect_fn() or {}
+    except Exception:
+        fresh = {}
+    data_block = "\n\n".join(f"[{k}]\n{v}" for k, v in fresh.items())
+    tried = ", ".join(strategies_tried) if strategies_tried else "(none)"
+    failed = ", ".join(sorted(_strategy_failed_set(kind))) or "(none)"
+    return (
+        f"{ai_focus}\n\n"
+        f"Fresh diagnostic scan (re-collected after built-in fixes):\n\n{data_block}\n\n"
+        f"{applied} safe automatic fix(es) were already applied.\n"
+        f"Strategies tried this session: {tried}\n"
+        f"Strategies recently failed on this machine (do NOT repeat): {failed}\n"
+        f"Focus on remaining issues. Prefer safe, reversible steps. "
+        f"Explain each fix in plain English. Do not reinstall a driver series "
+        f"that already failed DKMS on this kernel."
+    )
 
 
 def _pkg_cache_clean_cmd(pm: str) -> str:
@@ -12653,7 +12870,7 @@ def _run_local_playbook(title, collect, show, build, backend, bctx, slog,
     if plan:
         print(f"\n  {CYAN}{BOLD}Safe fixes ready{R}  "
               f"{DIM}({len(plan)} — each shown before it runs){R}\n")
-        applied, aborted = _apply_approved_plan(plan, slog, source=source)
+        applied, aborted, _early = _apply_approved_plan(plan, slog, source=source)
         if applied:
             print(f"\n  {GREEN}{BOLD}✓ Applied {applied} fix(es).{R}")
     else:
@@ -12812,7 +13029,7 @@ def feat_time_sync(backend, bctx, slog):
          "safe",
          "Verify NTP is active and the local time looks right."),
     ]
-    applied, aborted = _apply_approved_plan(plan, slog, source="time-sync")
+    applied, aborted, _early = _apply_approved_plan(plan, slog, source="time-sync")
     if aborted:
         info("Stopped.")
         return
@@ -13053,21 +13270,77 @@ def _nouveau_is_blacklisted(results: dict) -> bool:
     return "blacklist nouveau" in (results.get("nouveau_bl") or "").lower()
 
 
+def _crisis_nvidia_plan_purge_nouveau(results: dict) -> list:
+    broken = _broken_nvidia_apt_pkgs(results)
+    purge_names = list(broken)
+    for p in (
+        "nvidia-driver-470",
+        "nvidia-dkms-470",
+        "nvidia-kernel-common-470",
+    ):
+        if p not in purge_names:
+            purge_names.append(p)
+    pkgs = " ".join(shlex.quote(p) for p in purge_names)
+    return [
+        (
+            "Remove broken NVIDIA 470 so Nouveau can drive the GPU",
+            f"sudo apt-get purge -y {pkgs}; "
+            f"sudo dpkg --configure -a || true; "
+            f"sudo apt-get -y -f install || true",
+            "moderate",
+            "GT 710 / Kepler: proprietary 470 failed to build for this kernel "
+            "(common on Zorin 7.x). Purging the half-broken 470 stack unblocks "
+            "apt and lets open-source Nouveau take over. Do NOT install 535/550.",
+        ),
+        (
+            "Clear Nouveau blacklist left by proprietary NVIDIA",
+            "sudo rm -f /etc/modprobe.d/nvidia-installer-disable-nouveau.conf "
+            "/etc/modprobe.d/blacklist-nvidia-nouveau.conf "
+            "/etc/modprobe.d/nvidia-graphics-drivers.conf 2>/dev/null || true; "
+            "for f in /etc/modprobe.d/*.conf /usr/lib/modprobe.d/*.conf; do "
+            "[ -f \"$f\" ] || continue; "
+            "sudo sed -i '/blacklist[[:space:]]\\+nouveau/d' \"$f\" 2>/dev/null || true; "
+            "done; "
+            "modprobe -c 2>/dev/null | grep -E '^(blacklist|install)[[:space:]]+nouveau' || "
+            "echo 'Nouveau not blacklisted'",
+            "moderate",
+            "nvidia-driver packages often leave 'blacklist nouveau'. Until that "
+            "line is gone, the open driver cannot load after reboot.",
+        ),
+        (
+            "Reinstall Mesa Nouveau stack and refresh initramfs",
+            "sudo apt-get install -y --reinstall libgl1-mesa-dri libglx-mesa0 "
+            "xserver-xorg-video-nouveau mesa-utils && "
+            "sudo update-initramfs -u && sudo update-grub || true",
+            "moderate",
+            "Restores the open GL stack, then rebuilds boot images so the next "
+            "boot loads Nouveau instead of a missing proprietary module.",
+        ),
+        (
+            "Reboot required — then verify Nouveau acceleration",
+            "echo 'Reboot now (sudo reboot). After login TuxGenie will auto-verify. "
+            "Expect: Kernel driver nouveau, Accelerated yes, not llvmpipe. "
+            "Do not install nvidia-driver-535/550 on GT 710.'",
+            "safe",
+            "Hardware acceleration returns only after reboot with Nouveau loaded.",
+        ),
+    ]
+
+
 def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
+    """Strategy-graph plan builder (Wave 2). Never infinite-reinstall 470."""
     plan = []
     gpu = (results.get("gpu") or "") + (results.get("driver_k") or "")
     if not re.search(r"nvidia", gpu, re.I):
-        return []  # not an NVIDIA machine — skip deterministic NVIDIA pack
+        return []
     smi = results.get("nvidia_smi") or ""
     mods = (results.get("modules") or "").lower()
     pm = (bctx.get("pkg_mgr") or "apt").strip()
     soft = _gl_is_software(results)
     broken = _broken_nvidia_apt_pkgs(results) if pm == "apt" else []
     legacy470 = _nvidia_legacy_max470(results) if pm == "apt" else False
-    dkms_fail = _nvidia_dkms_build_failed(results) if pm == "apt" else False
     nouveau_bl = _nouveau_is_blacklisted(results)
-    # Legacy GT 710: Nouveau + HW GL is the fixed end-state (ChatGPT path).
-    # Modern GPUs on Nouveau still want ubuntu-drivers / proprietary.
+
     if (
         legacy470
         and "nouveau" in mods
@@ -13085,71 +13358,14 @@ def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
         and not broken
     )
     if nvidia_ok:
-        return []  # drivers already working (HW GL + healthy packages)
-    if "nouveau" in mods and "nvidia" not in mods:
-        plan = []  # install proprietary below (modern GPUs) or Nouveau repair
+        return []
 
     if pm == "apt" and legacy470:
-        # GT 710 / Kepler: never install 535/550. When 470 DKMS is broken or the
-        # desktop is on llvmpipe, prefer Nouveau (proven on Zorin 7.x) instead of
-        # endless --reinstall of nvidia-dkms-470 that cannot build.
-        use_nouveau = soft or bool(broken) or dkms_fail or nouveau_bl
-        if use_nouveau:
-            purge_names = list(broken)
-            for p in (
-                "nvidia-driver-470",
-                "nvidia-dkms-470",
-                "nvidia-kernel-common-470",
-            ):
-                if p not in purge_names:
-                    purge_names.append(p)
-            pkgs = " ".join(shlex.quote(p) for p in purge_names)
-            plan.append((
-                "Remove broken NVIDIA 470 so Nouveau can drive the GPU",
-                f"sudo apt-get purge -y {pkgs}; "
-                f"sudo dpkg --configure -a || true; "
-                f"sudo apt-get -y -f install || true",
-                "moderate",
-                "GT 710 / Kepler: proprietary 470 failed to build for this kernel "
-                "(common on Zorin 7.x). Purging the half-broken 470 stack unblocks "
-                "apt and lets open-source Nouveau take over. Do NOT install 535/550.",
-            ))
-            plan.append((
-                "Clear Nouveau blacklist left by proprietary NVIDIA",
-                "sudo rm -f /etc/modprobe.d/nvidia-installer-disable-nouveau.conf "
-                "/etc/modprobe.d/blacklist-nvidia-nouveau.conf "
-                "/etc/modprobe.d/nvidia-graphics-drivers.conf 2>/dev/null || true; "
-                "for f in /etc/modprobe.d/*.conf /usr/lib/modprobe.d/*.conf; do "
-                "[ -f \"$f\" ] || continue; "
-                "sudo sed -i '/blacklist[[:space:]]\\+nouveau/d' \"$f\" 2>/dev/null || true; "
-                "done; "
-                "modprobe -c 2>/dev/null | grep -E '^(blacklist|install)[[:space:]]+nouveau' || "
-                "echo 'Nouveau not blacklisted'",
-                "moderate",
-                "nvidia-driver packages often leave 'blacklist nouveau'. Until that "
-                "line is gone, the open driver cannot load after reboot.",
-            ))
-            plan.append((
-                "Reinstall Mesa Nouveau stack and refresh initramfs",
-                "sudo apt-get install -y --reinstall libgl1-mesa-dri libglx-mesa0 "
-                "xserver-xorg-video-nouveau mesa-utils && "
-                "sudo update-initramfs -u && sudo update-grub || true",
-                "moderate",
-                "Restores the open GL stack, then rebuilds boot images so the next "
-                "boot loads Nouveau instead of a missing proprietary module.",
-            ))
-            plan.append((
-                "Reboot required — then verify Nouveau acceleration",
-                "echo 'Reboot now (sudo reboot). After login run: "
-                "lspci -nnk | grep -A3 -Ei VGA; glxinfo -B | grep -E "
-                "\"Accelerated|OpenGL renderer\". Expect: Kernel driver nouveau, "
-                "Accelerated yes, renderer NV106/GK208 — not llvmpipe. "
-                "Do not install nvidia-driver-535/550 on GT 710.'",
-                "safe",
-                "Hardware acceleration returns only after reboot with Nouveau loaded.",
-            ))
-        else:
-            # Clean machine, not yet soft-GL: headers + 470 still OK to try once.
+        strat = _nvidia_pick_strategy(results)
+        results["_strategy"] = strat
+        if strat == "purge_nouveau":
+            plan.extend(_crisis_nvidia_plan_purge_nouveau(results))
+        elif strat == "rebuild_dkms":
             kver = (results.get("uname") or "").strip() or "$(uname -r)"
             hdr_ok = "ii" in ((results.get("headers") or "")[:3])
             if not hdr_ok:
@@ -13166,12 +13382,30 @@ def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
                 "sudo apt-get install -y nvidia-dkms-470 nvidia-driver-470 && "
                 "sudo dkms autoinstall || true",
                 "moderate",
-                "Last proprietary driver for GT 710 / Kepler. If DKMS fails on a "
-                "newer kernel, use the Nouveau path instead — never 535/550.",
+                "Last proprietary driver for GT 710 / Kepler. If DKMS fails, "
+                "the next strategy is Nouveau — never 535/550.",
+            ))
+        elif strat == "older_kernel":
+            plan.append((
+                "Boot an older kernel (470 may build there)",
+                "echo 'From GRUB: Advanced options → previous kernel. "
+                "nvidia-dkms-470 often fails on Zorin 7.0.x; an older kernel "
+                "or Nouveau are the safe options. Do NOT install 535/550.'",
+                "safe",
+                "Circuit breaker: Nouveau already tried; next lever is kernel.",
+            ))
+        else:
+            plan.append((
+                "NVIDIA strategies exhausted — need AI / manual",
+                "echo 'Built-in NVIDIA strategies were already tried on this PC. "
+                "Describe what you see after reboot (glxinfo -B) for AI help.'",
+                "safe",
+                "All ranked strategies recently failed — escalate with fresh scan.",
             ))
     elif pm == "apt":
-        # Modern GPUs: clear broken packages, then recommended / current branch.
-        if broken:
+        strat = _nvidia_pick_strategy(results)
+        results["_strategy"] = strat
+        if (strat == "clear_broken" or broken) and broken:
             pkgs = " ".join(shlex.quote(p) for p in broken)
             plan.append((
                 "Clear broken NVIDIA packages blocking apt",
@@ -13179,16 +13413,14 @@ def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
                 f"sudo dpkg --remove --force-remove-reinstreq {pkgs}; "
                 f"sudo apt-get -y -f install || true",
                 "moderate",
-                "Half-configured nvidia-dkms / nvidia-driver packages make every apt "
-                "command fail and leave apps on software rendering (blank buttons, "
-                "missing text). Clearing them unblocks Drivers / Updates.",
+                "Half-configured nvidia packages block apt and leave soft GL.",
             ))
         if "driver" in (results.get("ubuntu_drv") or "").lower():
             plan.append((
                 "Install Ubuntu's recommended NVIDIA driver",
                 "sudo ubuntu-drivers autoinstall",
                 "moderate",
-                "Ubuntu detected a recommended proprietary NVIDIA driver. A reboot is required after.",
+                "Ubuntu detected a recommended proprietary NVIDIA driver. Reboot after.",
             ))
         else:
             plan.append((
@@ -13214,7 +13446,6 @@ def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
             "moderate",
             "Installs Arch NVIDIA packages. Reboot after install.",
         ))
-    # Always offer firmware refresh when NVIDIA present but broken
     fw = {
         "apt": "sudo apt-get install -y --reinstall linux-firmware",
         "dnf": "sudo dnf reinstall -y linux-firmware || true",
@@ -13484,7 +13715,11 @@ def _crisis_dualboot_build_plan(results: dict, bctx: dict) -> list:
 
 
 def _run_crisis_playbook(kind, backend, bctx, slog):
-    """Scan → safe plan → approve → AI takes over if the symptom is still there."""
+    """Closed-loop crisis runner (Waves 1–5).
+
+    pending_verify → scan → outcome gate → strategy rounds with re-probe →
+    user ask → fresh-scan AI handoff. Never freeze one plan forever.
+    """
     catalog = {
         "wifi": (
             "Network Doctor — Wi-Fi / Internet crisis",
@@ -13498,7 +13733,8 @@ def _run_crisis_playbook(kind, backend, bctx, slog):
             _crisis_nvidia_collect,
             _crisis_nvidia_build_plan,
             "Focus on NVIDIA/GPU drivers. Prefer distro-recommended packages. "
-            "Warn that a reboot is required after driver install.",
+            "Warn that a reboot is required after driver install. "
+            "Do not reinstall a DKMS series that already failed on this kernel.",
         ),
         "audio": (
             "Sound Doctor — Audio crisis",
@@ -13524,33 +13760,103 @@ def _run_crisis_playbook(kind, backend, bctx, slog):
     }
     title, collect, build, ai_focus = catalog[kind]
     hdr(title)
-    print(f"\n  {CYAN}{BOLD}Step 1/2  Scanning…{R}  {DIM}(~5 seconds, no AI){R}\n")
+
+    # Wave 4 — verify after reboot before offering another install.
+    try:
+        pv = _crisis_check_pending_verify(kind)
+        if pv:
+            if "Verified" in pv:
+                ok(pv)
+                if kind == "nvidia":
+                    _drivers_soft_gl_followup()
+                return
+            warn(pv)
+    except Exception:
+        pass
+
+    print(f"\n  {CYAN}{BOLD}Step 1  Scanning…{R}  {DIM}(~5 seconds, no AI){R}\n")
     results = collect()
     ok("Crisis scan complete")
-    # Compact baseline
     for key in list(results.keys())[:6]:
         val = (results.get(key) or "").strip()
         if val and val not in ("(no output)", "(error)"):
-            line = val.splitlines()[0][:100]
-            print(f"  {DIM}{key}:{R} {line}")
+            print(f"  {DIM}{key}:{R} {val.splitlines()[0][:100]}")
 
-    plan = build(results, bctx or {})
+    # Wave 1 — already healthy?
+    try:
+        if _crisis_outcome_ok(kind, results):
+            ok("Looks healthy already — nothing to fix.")
+            _strategy_clear_pending(kind)
+            return
+    except Exception:
+        pass
+
     applied = 0
     aborted = False
-    if not plan:
-        info("No safe automatic fixes looked necessary from this scan.")
-    else:
-        print(f"\n  {CYAN}{BOLD}Step 2/2  Safe fixes ready{R}  "
-              f"{DIM}({len(plan)} — each shown before it runs){R}\n")
-        applied, aborted = _apply_approved_plan(plan, slog, source=f"crisis-{kind}")
+    early_fixed = False
+    strategies_tried = []
+    plan = []
+    max_rounds = 3
+
+    for round_i in range(max_rounds):
+        plan = build(results, bctx or {})
+        if not plan:
+            if round_i == 0:
+                info("No safe automatic fixes looked necessary from this scan.")
+            break
+        strat = (results.get("_strategy") or "").strip()
+        if not strat and kind == "nvidia":
+            try:
+                strat = _nvidia_pick_strategy(results)
+            except Exception:
+                strat = "plan"
+        if not strat:
+            strat = f"round{round_i + 1}"
+        if strat in strategies_tried and strat not in ("exhausted", "plan"):
+            info(f"Strategy {strat} already tried this session — stopping rounds.")
+            break
+        strategies_tried.append(strat)
+        print(f"\n  {CYAN}{BOLD}Step 2  Safe fixes{R}  "
+              f"{DIM}(round {round_i + 1}/{max_rounds} · strategy: {strat} · "
+              f"{len(plan)} step(s)){R}\n")
+        got, aborted, early_fixed = _apply_approved_plan(
+            plan, slog, source=f"crisis-{kind}",
+            outcome_check=lambda k=kind: _crisis_outcome_ok(k),
+        )
+        applied += got
+        if aborted:
+            break
+        # Re-probe after the round (Wave 3).
+        try:
+            results = collect()
+        except Exception:
+            pass
+        ok_now = False
+        try:
+            ok_now = bool(early_fixed or _crisis_outcome_ok(kind, results))
+        except Exception:
+            ok_now = bool(early_fixed)
+        if ok_now:
+            _strategy_record(kind, strat, ok=True, note="cleared_in_session")
+            _strategy_clear_pending(kind)
+            break
+        if got and _strategy_needs_reboot(strat):
+            # Do not mark failed yet — pending_verify decides after reboot.
+            _strategy_set_pending(kind, strat, expect="hw_gl" if kind == "nvidia" else "ok")
+            info("Reboot required — TuxGenie will verify on next start.")
+            break
+        if got and not ok_now:
+            # Commands ran but symptom remains (no reboot pending) — flip next round.
+            _strategy_record(kind, strat, ok=False, note="still_broken_after_apply")
+        elif not got:
+            break
 
     if applied:
         print(f"\n  {GREEN}{BOLD}✓ Applied {applied} fix(es).{R}  "
               f"{DIM}Reboot if drivers/GRUB/firmware were changed.{R}")
 
-    # Outcome loop — if the user says it's fixed, stop (don't burn AI).
     outcome = "skip"
-    if applied and not aborted:
+    if (applied or early_fixed) and not aborted:
         labels = {
             "wifi": "Wi-Fi / internet",
             "nvidia": "GPU / drivers",
@@ -13561,17 +13867,27 @@ def _run_crisis_playbook(kind, backend, bctx, slog):
         outcome = _ask_did_it_work(labels.get(kind, "the problem"))
         if outcome == "yes":
             ok("Glad it's fixed. You can re-run this from the menu anytime.")
+            try:
+                strat = (strategies_tried[-1] if strategies_tried else "playbook")
+                _mem_record_fix(
+                    f"{kind} crisis",
+                    [f"strategy:{strat}"] + [
+                        (s.get("command") or "")[:120]
+                        for s in (slog or [])[-5:]
+                        if (s.get("source") or "").startswith(f"crisis-{kind}")
+                    ],
+                )
+                _strategy_record(kind, strat, ok=True, note="user_confirmed")
+                _strategy_clear_pending(kind)
+            except Exception:
+                pass
             if kind == "nvidia":
                 _drivers_soft_gl_followup()
             return
 
-    data_block = "\n\n".join(f"[{k}]\n{v}" for k, v in results.items())
-    prompt = (
-        f"{ai_focus}\n\nLive diagnostic scan:\n\n{data_block}\n\n"
-        f"{applied} safe automatic fix(es) were already applied. "
-        "Focus on remaining issues. Prefer safe, reversible steps. "
-        "Explain each fix in plain English."
-    )
+    # Wave 5 — fresh scan + tried strategies for AI.
+    prompt = _crisis_fresh_ai_prompt(
+        kind, collect, build, bctx or {}, ai_focus, applied, strategies_tried)
     needed = False
     if not aborted:
         if outcome == "no":
@@ -13844,7 +14160,7 @@ def feat_performance(backend, bctx, slog):
     else:
         print(f"\n  {CYAN}{BOLD}Step 2/2  Safe speed fixes ready{R}  "
               f"{DIM}({len(plan)} — each shown before it runs){R}\n")
-        applied, aborted = _apply_approved_plan(plan, slog, source="slow-pc")
+        applied, aborted, _early = _apply_approved_plan(plan, slog, source="slow-pc")
 
     if applied:
         print(f"\n  {GREEN}{BOLD}✓ Applied {applied} speed fix(es).{R}  "
@@ -18902,6 +19218,13 @@ def main():
     # ── Interactive mode ──────────────────────────────────────────────────────
     first_run_check()
     quick_health_check()
+    # Wave 4 — auto-verify GPU/driver work that needed a reboot.
+    try:
+        _pv = _crisis_check_pending_verify("nvidia")
+        if _pv:
+            print(f"\n  {CYAN}{BOLD}Post-reboot check:{R} {_pv}")
+    except Exception:
+        pass
     # Weekly digest forks apt/df/systemctl — skip when RAM is already tight.
     if _pressure == "ok":
         _weekly_digest()
