@@ -710,6 +710,73 @@ class TestUbuntuCompleteAndDeHome:
         assert tg.menu_keyword_map()["dsettings"] is tg.feat_desktop_settings
 
 
+class TestWorldClassWave1:
+    """Trust/fixer gaps — escape hatch, preflight, outcome, cloud-AI messaging.
+    Offline/local AI is intentionally NOT the recovery path."""
+
+    def test_term_keyword_opens_system_terminal_feature(self):
+        km = tg.menu_keyword_map()
+        assert km["term"] is tg.feat_open_terminal
+        assert km["terminal"] is tg.feat_open_terminal
+
+    def test_open_system_terminal_blocks_dangerous(self, monkeypatch):
+        monkeypatch.setattr(tg, "is_dangerous", lambda _c: True)
+        assert tg.open_system_terminal("rm -rf /") is False
+
+    def test_open_system_terminal_launches_when_found(self, monkeypatch):
+        launched = []
+
+        def _which(name):
+            return "/usr/bin/xterm" if name == "xterm" else None
+
+        def _popen(argv, **kw):
+            launched.append(argv)
+            return types.SimpleNamespace(pid=1)
+
+        monkeypatch.setattr(tg.shutil, "which", _which)
+        monkeypatch.setattr(tg.subprocess, "Popen", _popen)
+        assert tg.open_system_terminal("") is True
+        assert launched and launched[0][0] == "xterm"
+
+    def test_ask_did_it_work_and_preflight(self, monkeypatch):
+        monkeypatch.setattr(tg.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda *a, **k: "y")
+        assert tg._ask_did_it_work("Wi-Fi") == "yes"
+        monkeypatch.setattr("builtins.input", lambda *a, **k: "")
+        assert tg._ask_did_it_work("Wi-Fi") == "skip"
+        monkeypatch.setattr("builtins.input", lambda *a, **k: "n")
+        assert tg._ask_did_it_work("Wi-Fi") == "no"
+        called = []
+        monkeypatch.setattr("builtins.input", lambda *a, **k: "y")
+        monkeypatch.setattr(tg, "_create_config_snapshot",
+                            lambda *a, **k: called.append(True) or "/tmp/x.tar.gz")
+        tg._offer_preflight_snapshot("drivers")
+        assert called == [True]
+        called.clear()
+        monkeypatch.setattr("builtins.input", lambda *a, **k: "")
+        tg._offer_preflight_snapshot("updates")
+        assert called == []
+        # Non-interactive (scripts/CI): never block or prompt.
+        monkeypatch.setattr(tg.sys.stdin, "isatty", lambda: False)
+        assert tg._ask_did_it_work("Wi-Fi") == "skip"
+        tg._offer_preflight_snapshot("drivers")
+        assert called == []
+
+    def test_free_exhausted_prefers_cloud_not_offline(self, capsys, monkeypatch):
+        monkeypatch.setattr(tg, "_free_provider_labels_with_keys", lambda **k: [])
+        tg._explain_free_exhausted({})
+        out = capsys.readouterr().out.lower()
+        assert "cloud" in out
+        assert "don't fall back to local/offline" in out or "local/offline" in out
+
+    def test_shell_home_has_term_tile(self):
+        import tuxgenie_shell as sh
+        ids = [a.get("id") for a in sh.ACTIONS if a.get("kind") == "kw"]
+        assert "term" in ids
+        assert sh._TILE_ICON_NAMES.get("term")
+        assert "Open system terminal" in sh._shell_html("0.0.0", [], [])
+
+
 class TestSlowPcFundamentals:
     """Phase 4 promise: 'my PC is slow' is a deterministic one-tap repair —
     scan locally, propose safe fixes, then AI takes over only if leftover."""
@@ -1696,7 +1763,8 @@ class TestInteractiveKeywordRouting:
         km = tg.menu_keyword_map()
         for kw in ("health", "network", "sound", "drivers", "perf", "apps",
                    "remove", "ai", "backup", "updates", "fix", "settings",
-                   "complete", "tweaks", "extensions", "dsettings"):
+                   "complete", "tweaks", "extensions", "dsettings",
+                   "term", "terminal"):
             assert kw in km, kw
             assert callable(km[kw])
 

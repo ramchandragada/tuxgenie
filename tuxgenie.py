@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.36.0"
+__version__ = "7.37.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -2043,7 +2043,11 @@ def _announce_free_failover(from_name: str, to_backend, reason: str,
 
 
 def _explain_free_exhausted(provider_errors: dict, current=None) -> None:
-    """What to show when every free provider is unavailable — actionable next steps."""
+    """What to show when every free provider is unavailable — actionable next steps.
+
+    Product rule: steer users to another free *cloud* key (or Claude with
+    consent). Do not push slow/imprecise local models as the recovery path.
+    """
     err("All free AI providers are unavailable right now "
         "(rate limits or a temporary outage).")
     for pn, reason in (provider_errors or {}).items():
@@ -2053,15 +2057,17 @@ def _explain_free_exhausted(provider_errors: dict, current=None) -> None:
     others = _free_provider_labels_with_keys(exclude={_provider_name(current)} if current else None)
     connected = _free_provider_labels_with_keys()
     if len(connected) <= 1:
-        print(f"  {DIM}  2. Add a {BOLD}second free{R}{DIM} AI key (Settings → 8) so TuxGenie can "
-              f"auto-switch next time — Gemini, Groq, Z.ai, SambaNova, or OpenRouter.{R}")
+        print(f"  {DIM}  2. Add a {BOLD}second free cloud{R}{DIM} AI key (Settings → 8) so TuxGenie can "
+              f"auto-switch — Gemini, Groq, Z.ai, SambaNova, or OpenRouter.{R}")
     elif others:
         print(f"  {DIM}  2. Your other free key(s) ({', '.join(others)}) were also limited — "
               f"retry shortly.{R}")
     else:
-        print(f"  {DIM}  2. Check Settings → 8 — make sure a free key is still saved.{R}")
+        print(f"  {DIM}  2. Check Settings → 8 — make sure a free cloud key is still saved.{R}")
     print(f"  {DIM}  3. Optional: connect Claude (Settings → 8) for paid reliability — "
           f"TuxGenie only uses it after you say yes.{R}")
+    print(f"  {DIM}  (We don't fall back to local/offline AI here — it's too slow and imprecise "
+          f"for repair work.){R}")
 
 
 def _is_transient_ai_error(exc) -> bool:
@@ -6243,9 +6249,25 @@ def try_passthrough(user_input, session_log, backend=None, bctx=None):
     if not is_cmd:
         return False  # Natural language — let AI handle it
 
-    # Full-screen interactive apps can't run inside our output stream
+    # Full-screen interactive apps can't run inside our output stream —
+    # offer the system-terminal escape hatch (CTO: not bash-inside-TuxGenie).
     if effective_word in _INTERACTIVE_CMDS:
-        print(f"\n  {YELLOW}'{effective_word}' is an interactive app — open a terminal to run it.{R}")
+        print(f"\n  {YELLOW}'{effective_word}' needs a full terminal "
+              f"(vim, htop, … can't run inside TuxGenie's live pane).{R}")
+        try:
+            ans = input(
+                f"  {BOLD}Open a system terminal"
+                f"{(' and run it' if cmd.strip() else '')}?{R} "
+                f"[{C('Y', GREEN, BOLD)}=yes  {C('n', DIM)}=no]: "
+            ).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return True
+        if ans in ("", "y", "yes"):
+            if open_system_terminal(cmd.strip() or effective_word):
+                ok("System terminal opened. TuxGenie stays here for Fix / Install.")
+            else:
+                err("No desktop terminal found. Try: sudo apt install gnome-terminal")
         return True
 
     risk   = _classify_cmd_risk(cmd, effective_word)
@@ -8357,6 +8379,7 @@ def feat_disk(backend, bctx, slog):
 # ── FEATURE 7: Driver Check ───────────────────────────────────────────────────
 def feat_drivers(backend, bctx, slog):
     """GPU/drivers — NVIDIA crisis playbook, else local firmware playbook."""
+    _offer_preflight_snapshot("installing or changing drivers")
     probe = _crisis_nvidia_collect()
     if re.search(r"nvidia", (probe.get("gpu") or "") + (probe.get("driver_k") or ""), re.I):
         _run_crisis_playbook("nvidia", backend, bctx, slog)
@@ -8371,6 +8394,7 @@ def feat_drivers(backend, bctx, slog):
         ai_prompt="Check remaining hardware for missing firmware or drivers. Prefer distro packages.",
         leftover=_leftover_drivers,
     )
+    _drivers_soft_gl_followup()
 
 # ── FEATURE 8: Service Manager ────────────────────────────────────────────────
 def feat_services(backend, bctx, slog):
@@ -8496,6 +8520,7 @@ def _classify_apt_upgrade(upgrade_output: str, remaining: list) -> str:
 
 def feat_updates(backend, bctx, slog):
     hdr("Check for Updates — Keep your system current")
+    _offer_preflight_snapshot("system updates")
     pkg = bctx.get('pkg_mgr', 'apt')
 
     # ── Run update directly — no AI needed ──
@@ -8695,6 +8720,7 @@ def feat_updates(backend, bctx, slog):
 # ── FEATURE: Upgrade OS to Latest Version ────────────────────────────────────
 def feat_os_upgrade(backend, bctx, slog):
     hdr("Upgrade OS to Latest Version")
+    _offer_preflight_snapshot("a major OS upgrade")
     pkg = bctx.get('pkg_mgr', 'apt')
     os_str = bctx.get('os', 'Unknown OS')
 
@@ -13220,6 +13246,23 @@ def _run_crisis_playbook(kind, backend, bctx, slog):
         print(f"\n  {GREEN}{BOLD}✓ Applied {applied} fix(es).{R}  "
               f"{DIM}Reboot if drivers/GRUB/firmware were changed.{R}")
 
+    # Outcome loop — if the user says it's fixed, stop (don't burn AI).
+    outcome = "skip"
+    if applied and not aborted:
+        labels = {
+            "wifi": "Wi-Fi / internet",
+            "nvidia": "GPU / drivers",
+            "audio": "sound",
+            "bad_update": "boot / updates",
+            "dualboot": "dual-boot",
+        }
+        outcome = _ask_did_it_work(labels.get(kind, "the problem"))
+        if outcome == "yes":
+            ok("Glad it's fixed. You can re-run this from the menu anytime.")
+            if kind == "nvidia":
+                _drivers_soft_gl_followup()
+            return
+
     data_block = "\n\n".join(f"[{k}]\n{v}" for k, v in results.items())
     prompt = (
         f"{ai_focus}\n\nLive diagnostic scan:\n\n{data_block}\n\n"
@@ -13229,16 +13272,21 @@ def _run_crisis_playbook(kind, backend, bctx, slog):
     )
     needed = False
     if not aborted:
-        try:
-            needed = bool(_leftover_crisis(kind, results, applied, plan))
-        except Exception:
-            needed = False
+        if outcome == "no":
+            needed = True
+        else:
+            try:
+                needed = bool(_leftover_crisis(kind, results, applied, plan))
+            except Exception:
+                needed = False
     _offer_optional_ai(
         backend, bctx or {}, slog, prompt,
         needed=needed,
         done_msg="Done. You can re-run this from the menu anytime.",
         aborted=aborted,
     )
+    if kind == "nvidia":
+        _drivers_soft_gl_followup()
 
 
 # ── Slow-PC / Performance Boost helpers (Phase 4) ─────────────────────────────
@@ -16975,7 +17023,11 @@ def menu_keyword_map():
     Used by --feature, the interactive ❯ prompt, one-shot exact keywords, and
     the Unified Shell (which feeds these keywords into the live VTE).
     """
-    return {kw.lower(): fn for _, kw, _name, _tip, fn in MENU_ITEMS}
+    m = {kw.lower(): fn for _, kw, _name, _tip, fn in MENU_ITEMS}
+    # Escape hatch — not a numbered menu item (avoids renumbering live muscle memory).
+    m["term"] = feat_open_terminal
+    m["terminal"] = feat_open_terminal
+    return m
 
 
 def is_last_failed_trigger(choice: str) -> bool:
@@ -17787,27 +17839,64 @@ def _gui_shell_quote_cmd(argv: list) -> str:
     return " ".join(shlex.quote(a) for a in argv)
 
 
+def _desktop_terminal_candidates(inner: str):
+    """(name, argv) list for common Ubuntu/Mint/Zorin/Debian terminals."""
+    q = shlex.quote(inner)
+    return (
+        ("ptyxis", ["ptyxis", "--", "bash", "-c", inner]),
+        ("gnome-terminal", ["gnome-terminal", "--", "bash", "-c", inner]),
+        ("konsole", ["konsole", "--hold", "-e", "bash", "-c", inner]),
+        ("xfce4-terminal", ["xfce4-terminal", "--hold", f"--command=bash -c {q}"]),
+        ("mate-terminal", ["mate-terminal", "--", "bash", "-c", inner]),
+        ("lxterminal", ["lxterminal", "-e", "bash", "-c", inner]),
+        ("tilix", ["tilix", "-e", "bash", "-c", inner]),
+        ("terminator", ["terminator", "-e", f"bash -c {q}"]),
+        ("alacritty", ["alacritty", "--class", "TuxGenie", "-e", "bash", "-c", inner]),
+        ("kitty", ["kitty", "--class", "TuxGenie", "bash", "-c", inner]),
+        ("xterm", ["xterm", "-class", "TuxGenie", "-e", "bash", "-c", inner]),
+    )
+
+
+def open_system_terminal(command: str = "") -> bool:
+    """Launch the desktop's real terminal (escape hatch — not TuxGenie-as-bash).
+
+    Optional ``command`` is run then the window waits for Enter. Empty command
+    opens an interactive login shell. Dangerous commands are refused.
+    Works on Ubuntu / Mint / Zorin / Debian terminal packages.
+    """
+    cmd = (command or "").strip()
+    if cmd and is_dangerous(cmd):
+        err("Refusing to launch a dangerous command in an external terminal.")
+        return False
+    if cmd:
+        inner = (
+            f'printf "\\033]0;TuxGenie — terminal\\007"; {cmd}; '
+            f'echo; read -rp "Press Enter to close…" _'
+        )
+    else:
+        inner = (
+            'printf "\\033]0;System terminal\\007"; '
+            'exec "${SHELL:-bash}" -l'
+        )
+    for _name, argv in _desktop_terminal_candidates(inner):
+        if not shutil.which(argv[0]):
+            continue
+        try:
+            subprocess.Popen(argv, start_new_session=True)
+            return True
+        except Exception:
+            continue
+    return False
+
+
 def _gui_spawn_in_terminal(argv: list) -> bool:
     """Open a terminal emulator running argv; hold until Enter after exit."""
     inner = (
         f'printf "\\033]0;TuxGenie\\007"; {_gui_shell_quote_cmd(argv)}; '
         f'echo; read -rp "Press Enter to close…" _'
     )
-    candidates = (
-        ("ptyxis", ["ptyxis", "--", "bash", "-c", inner]),
-        ("gnome-terminal", ["gnome-terminal", "--", "bash", "-c", inner]),
-        ("konsole", ["konsole", "--hold", "-e", "bash", "-c", inner]),
-        ("xfce4-terminal", ["xfce4-terminal", "--hold", f"--command=bash -c {shlex.quote(inner)}"]),
-        ("mate-terminal", ["mate-terminal", "--", "bash", "-c", inner]),
-        ("lxterminal", ["lxterminal", "-e", "bash", "-c", inner]),
-        ("tilix", ["tilix", "-e", "bash", "-c", inner]),
-        ("terminator", ["terminator", "-e", f"bash -c {shlex.quote(inner)}"]),
-        ("alacritty", ["alacritty", "--class", "TuxGenie", "-e", "bash", "-c", inner]),
-        ("kitty", ["kitty", "--class", "TuxGenie", "bash", "-c", inner]),
-        ("xterm", ["xterm", "-class", "TuxGenie", "-e", "bash", "-c", inner]),
-    )
-    for name, cmd in candidates:
-        if not shutil.which(name):
+    for _name, cmd in _desktop_terminal_candidates(inner):
+        if not shutil.which(cmd[0]):
             continue
         try:
             subprocess.Popen(cmd, start_new_session=True)
@@ -17819,6 +17908,78 @@ def _gui_spawn_in_terminal(argv: list) -> bool:
         return True
     except Exception:
         return False
+
+
+def _offer_preflight_snapshot(reason: str) -> None:
+    """Optional config snapshot before risky changes. Decline = continue (never blocks)."""
+    if not sys.stdin.isatty():
+        return
+    print(f"\n  {DIM}Before {reason}, a config snapshot can help you undo settings later "
+          f"(menu 16 / 17).{R}")
+    try:
+        ans = input(
+            f"  {BOLD}Create a config snapshot first?{R} "
+            f"[{C('y', GREEN)}=yes  {C('Enter', DIM)}=skip]: "
+        ).strip().lower()
+    except (EOFError, KeyboardInterrupt, OSError):
+        print()
+        return
+    if ans not in ("y", "yes"):
+        return
+    try:
+        _create_config_snapshot(None, use_sudo_reexec=True)
+    except Exception as e:
+        warn(f"Snapshot skipped ({e}). Continuing.")
+
+
+def _ask_did_it_work(what: str = "the problem") -> str:
+    """After a playbook: 'yes' | 'no' | 'skip'. Enter = skip (don't nag)."""
+    if not sys.stdin.isatty():
+        return "skip"
+    try:
+        ans = input(
+            f"  {BOLD}Did that fix {what}?{R} "
+            f"[{C('y', GREEN)}=yes  {C('n', YELLOW)}=still broken  "
+            f"{C('Enter', DIM)}=skip]: "
+        ).strip().lower()
+    except (EOFError, KeyboardInterrupt, OSError):
+        print()
+        return "skip"
+    if ans in ("y", "yes"):
+        return "yes"
+    if ans in ("n", "no"):
+        return "no"
+    return "skip"
+
+
+def _drivers_soft_gl_followup() -> None:
+    """After Drivers: if still on llvmpipe, tell the user the reboot/verify loop."""
+    try:
+        soft, renderer = gl_renderer_info()
+    except Exception:
+        return
+    if not soft:
+        ok("Graphics look hardware-accelerated now.")
+        return
+    tip = (renderer[:60] + "…") if len(renderer or "") > 60 else (renderer or "llvmpipe")
+    warn(f"Still on software rendering ({tip}).")
+    print(f"  {DIM}Next steps:{R}")
+    print(f"  {DIM}  1. Reboot so the new driver loads.{R}")
+    print(f"  {DIM}  2. Open TuxGenie again — the Software GL line should disappear.{R}")
+    print(f"  {DIM}  3. If it stays, run {BOLD}drivers{R}{DIM} again.{R}")
+
+
+def feat_open_terminal(backend, bctx, slog):
+    """Escape hatch: desktop terminal for vim/htop/etc. TuxGenie stays open."""
+    hdr("Open system terminal")
+    print(f"  {DIM}For full-screen tools (vim, htop, nmtui, …). "
+          f"TuxGenie is a fixer — this opens your real terminal beside it.{R}\n")
+    if open_system_terminal():
+        ok("System terminal opened.")
+    else:
+        err("No desktop terminal found.")
+        print(f"  {DIM}Debian/Ubuntu/Mint/Zorin:{R}  "
+              f"{CYAN}sudo apt install gnome-terminal{R}  {DIM}(or xterm){R}")
 
 
 def _gui_open_full_assistant() -> bool:

@@ -24,7 +24,7 @@ import sys
 import threading
 
 APP_ID = "com.tuxgenie.TuxGenie"
-VERSION = "7.36.0"
+VERSION = "7.37.0"
 # WebKitGTK routinely eats multiple GB of RSS. On small PCs (Mint XFCE thin
 # clients, ≤8 GB laptops) prefer the GTK button deck unless the user forces
 # the modern panel with TUXGENIE_FORCE_WEBKIT=1. Also skip WebKit when
@@ -60,6 +60,7 @@ _TILE_ICON_NAMES = {
     "battery": ("battery", "battery-good", "battery-full"),
     "gaming": ("applications-games", "input-gaming", "applications-other"),
     "suggest": ("help-about", "help-contents", "dialog-information"),
+    "term": ("utilities-terminal", "terminal", "gnome-terminal"),
     "settings": ("preferences-system", "gtk-preferences", "applications-system"),
     "menu": ("view-list", "gtk-index", "application-menu"),
     "complete": ("emblem-ok", "gtk-ok", "dialog-ok"),
@@ -74,7 +75,7 @@ _TILE_ICON_GLYPH = {
     "drivers": "⚙", "apps": "📦", "updates": "↻", "selfupd": "⬆",
     "cloud": "☁", "security": "🛡", "backup": "💾", "perf": "⚡",
     "disk": "💿", "battery": "🔋", "gaming": "🎮", "suggest": "💡",
-    "settings": "⚙", "menu": "☰", "complete": "✓", "tweaks": "🎛",
+    "term": ">_", "settings": "⚙", "menu": "☰", "complete": "✓", "tweaks": "🎛",
     "extensions": "🧩", "dsettings": "⚙",
 }
 
@@ -132,6 +133,8 @@ ACTIONS = [
      "kind": "kw", "payload": "suggest", "accent": "#0e7c86"},
 
     {"kind": "sec", "label": "More"},
+    {"id": "term", "label": "Open system terminal", "tip": "Real terminal for vim, htop, nmtui…",
+     "kind": "kw", "payload": "term", "accent": "#3d5a80"},
     {"id": "settings", "label": "Settings", "tip": "AI provider, keys, preferences",
      "kind": "kw", "payload": "s", "accent": "#3d5a80"},
     {"id": "menu", "label": "Show menu", "tip": "Full terminal menu for everything else",
@@ -1411,7 +1414,8 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
     complete: "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
     tweaks: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
     extensions: "M12 2l3 7 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z",
-    dsettings: "M3 4h18v12H3zM8 20h8M12 16v4"
+    dsettings: "M3 4h18v12H3zM8 20h8M12 16v4",
+    term: "M4 17l6-5-6-5M12 19h8"
   };
 
   function accentRgb(hex) {

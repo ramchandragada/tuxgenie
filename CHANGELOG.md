@@ -1,5 +1,18 @@
 # Changelog
 
+## 7.37.0
+
+World-class Wave 1 (fixer trust — no offline AI push):
+
+- **Open system terminal** escape hatch (`term` / Home tile) for vim, htop, nmtui — TuxGenie stays a fixer, not a shell.
+- Interactive apps (`vim`, `htop`, …) offer to launch that system terminal instead of a dead end.
+- **Pre-fix config snapshot** offer before Drivers, Updates, and OS upgrade (skip with Enter).
+- **Did that fix it?** after crisis playbooks — yes stops AI burn; no escalates.
+- Soft-GL follow-up after Drivers (reboot → verify).
+- When free cloud AI is exhausted: steer to another free **cloud** key — explicitly not local/offline models (too slow/imprecise for repair).
+
+Deferred (by product choice): offline-first / Ollama wizard until local AI quality catches up.
+
 ## 7.36.0
 
 Always start the graphical left panel — even in a crisis:
