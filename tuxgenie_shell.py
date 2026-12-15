@@ -20,7 +20,7 @@ import sys
 import threading
 
 APP_ID = "com.tuxgenie.TuxGenie"
-VERSION = "7.33.0"
+VERSION = "7.34.0"
 # WebKitGTK routinely eats multiple GB of RSS. On small PCs (Mint XFCE thin
 # clients, ≤8 GB laptops) prefer the GTK button deck unless the user forces
 # the modern panel with TUXGENIE_FORCE_WEBKIT=1. Also skip WebKit when
@@ -293,13 +293,33 @@ def _memory_pressure_level() -> str:
     return "ok"
 
 
+def _software_gl() -> bool:
+    """True when GNOME would show Software Rendering (llvmpipe / no GPU).
+
+    WebKitGTK often paints a blank Home deck on soft GL (i5-12400F without
+    NVIDIA drivers, etc.) then falls back to the light panel — but only after
+    a confusing flash. Prefer the light deck up front when we can detect it.
+    """
+    tg = _import_tuxgenie()
+    if tg is not None and hasattr(tg, "gl_renderer_info"):
+        try:
+            return bool(tg.gl_renderer_info()[0])
+        except Exception:
+            pass
+    env = (os.environ.get("LIBGL_ALWAYS_SOFTWARE") or "").strip().lower()
+    return env in ("1", "true", "yes", "on")
+
+
 def _prefer_light_deck() -> bool:
-    """True when this PC should skip WebKit to save RAM."""
+    """True when this PC should skip WebKit (RAM pressure or software GL)."""
     if os.environ.get("TUXGENIE_FORCE_WEBKIT", "").strip() in ("1", "true", "yes"):
         return False
     if os.environ.get("TUXGENIE_LIGHT_DECK", "").strip() in ("1", "true", "yes"):
         return True
     if os.environ.get("TUXGENIE_LITE", "").strip() in ("1", "true", "yes"):
+        return True
+    # Soft GL: WebKit blanks → GTK swap; skip straight to the light deck.
+    if _software_gl():
         return True
     ram = _host_ram_gib()
     if 0 < ram < _WEBKIT_MIN_RAM_GIB:
@@ -1763,6 +1783,7 @@ class UnifiedShell:
         self._wk_finished = False
         self._deck_fallback_done = False
         self._wk_pulse_armed = False  # Python-driven pulse (don't rely only on JS bridge)
+        self._light_pulse_armed = False
         self._pulse_widgets = None  # GTK light-deck CPU/mem/disk/PC labels
         self._pulse_actions = {
             "cpu": "health", "mem": "health", "disk": "disk", "pc": "hardware",
@@ -1823,15 +1844,28 @@ class UnifiedShell:
         self.win.show_all()
         self.win.present()
         self._spawn_tuxgenie()
-        if self._pulse_widgets is not None:
-            self._refresh_pulse_async()
-            try:
-                ms = (_LIGHT_PULSE_TIGHT_MS
-                      if self._pressure in ("tight", "critical")
-                      else _LIGHT_PULSE_MS)
-                self.GLib.timeout_add(ms, self._on_light_pulse_tick)
-            except Exception:
-                pass
+        self._arm_light_pulse()
+
+    def _arm_light_pulse(self):
+        """Start / restart This PC meters on the light GTK deck.
+
+        Must run after a mid-session WebKit→GTK swap too — activate only arms
+        pulse when the light deck was chosen up front, so a blank-WebKit
+        fallback previously left Disk/PC stuck on —.
+        """
+        if self._pulse_widgets is None:
+            return
+        self._refresh_pulse_async()
+        if getattr(self, "_light_pulse_armed", False):
+            return
+        self._light_pulse_armed = True
+        try:
+            ms = (_LIGHT_PULSE_TIGHT_MS
+                  if self._pressure in ("tight", "critical")
+                  else _LIGHT_PULSE_MS)
+            self.GLib.timeout_add(ms, self._on_light_pulse_tick)
+        except Exception:
+            pass
 
     def _on_light_pulse_tick(self):
         if self._pulse_widgets is None:
@@ -1950,7 +1984,7 @@ class UnifiedShell:
             pass
 
     def _build_left(self):
-        # ≤8 GB PCs / low MemAvailable: WebKitGTK ~3.5 GB RSS — skip it.
+        # ≤8 GB PCs / low MemAvailable / soft GL: WebKitGTK blanks or eats RAM.
         if self.WebKit2 is not None and not self._light:
             return self._build_webkit()
         note = None
@@ -1958,15 +1992,18 @@ class UnifiedShell:
             ram = _host_ram_gib()
             avail = _host_mem_available_gib()
             # One quiet line — meters/icons are the panel, not the note.
-            if avail and avail < _WEBKIT_MIN_AVAIL_GIB:
+            if _software_gl():
+                note = ("Light panel · software graphics — open Drivers / NVIDIA"
+                        " (or type drivers)")
+            elif avail and avail < _WEBKIT_MIN_AVAIL_GIB:
                 note = "Light panel · %.1f GB free · use the Apps tab to install" % avail
             else:
                 note = "Light panel · %.0f GB RAM · use the Apps tab to install" % (
                     ram or _WEBKIT_MIN_RAM_GIB)
             print(
-                "tuxgenie-app: light deck (%.1f GiB RAM, %.1f GiB free). "
+                "tuxgenie-app: light deck (%.1f GiB RAM, %.1f GiB free, soft_gl=%s). "
                 "Set TUXGENIE_FORCE_WEBKIT=1 for the WebKit panel."
-                % (ram or 0.0, avail or 0.0),
+                % (ram or 0.0, avail or 0.0, _software_gl()),
                 file=sys.stderr,
             )
         return self._build_gtk_fallback(note)
@@ -2175,6 +2212,9 @@ class UnifiedShell:
             self.paned.pack1(new, False, True)
             self.webview = None
             new.show_all()
+            # Pulse widgets are created here for the first time — arm meters
+            # (activate only armed them when light deck was chosen up front).
+            self._arm_light_pulse()
         except Exception as e:
             print("tuxgenie-app: could not show a control panel (%s)." % e, file=sys.stderr)
             print("tuxgenie-app: Use the terminal on the right, or run `tuxgenie` in a terminal.",
