@@ -1,5 +1,16 @@
 # Changelog
 
+## 7.52.0
+
+TuxGenie Insights — opt-in feedback loop into the next release:
+
+- Settings `[10]` toggles **Insights** (default OFF). Same consent also gates crash reporting.
+- On playbook leftover, crisis leftover, or apt archive `fetch` failure, TuxGenie offers a one-time opt-in and queues a scrubbed report.
+- Dual channel: local queue under `~/.local/share/tuxgenie/insights/` + private GitHub Issues (`insight` label) when a write-only token is configured.
+- Developer pre-release brief: `tuxgenie --insights-digest` ranks open Insights by kind/fix-class.
+- `.deb` build can inject `/usr/share/tuxgenie/insights_token` from `TUXGENIE_INSIGHTS_TOKEN` (release secret); without it, queue-only still works.
+- PRIVACY.md updated for the dual channel; scrubber also redacts GitHub PATs and hostname.
+
 ## 7.51.0
 
 [12] Check for Updates — recover from apt archive 404s:

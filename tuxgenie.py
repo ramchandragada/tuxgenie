@@ -30,14 +30,14 @@ www.tuxgenie.com
 
 import os, sys, json, re, stat, tarfile, datetime, textwrap, time, shlex, argparse
 import math, signal, difflib
-import subprocess, urllib.request, urllib.error, threading, shutil, traceback
+import subprocess, urllib.request, urllib.error, urllib.parse, threading, shutil, traceback
 try:
     import termios, tty as _tty
     _HAS_TERMIOS = True
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.51.0"
+__version__ = "7.52.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -441,6 +441,8 @@ SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
 BACKUPS_DIR  = os.path.join(DATA_DIR, "backups")
 # Closed-loop fixer: strategy attempts + reboot pending_verify (Wave 2/4).
 STRATEGY_LEDGER = os.path.join(DATA_DIR, "strategy_ledger.json")
+# Opt-in Insights queue (scrubbed reports awaiting / sent to private GitHub Issues).
+INSIGHTS_DIR = os.path.join(DATA_DIR, "insights")
 
 for _d in (CFG_DIR, DATA_DIR, SESSIONS_DIR, BACKUPS_DIR):
     os.makedirs(_d, exist_ok=True)
@@ -2473,7 +2475,7 @@ def feat_settings(backend, bctx, slog):
     report_state = cfg.get("error_reporting", None)
     report_tag = (C(" ON", GREEN) if report_state is True
                   else C(" OFF", YELLOW) if report_state is False else C(" NOT SET", DIM))
-    print(f"  {DIM}Anonymous error reports (scrubbed, no personal data):{R}{report_tag}")
+    print(f"  {DIM}Anonymous Insights (scrubbed, opt-in):{R}{report_tag}")
     if backend._session_input_tokens > 0:
         print(f"  {DIM}{backend.session_cost_estimate()}{R}")
     print(f"\n  {C('[1]',CYAN)} Change API key")
@@ -2488,7 +2490,7 @@ def feat_settings(backend, bctx, slog):
     print(f"  {C('[7]',CYAN)} Toggle auto-approve  {DIM}(run AI commands without asking — advanced){R}")
     print(f"  {C('[8]',CYAN)} Switch AI provider  {DIM}(Gemini · Groq · Z.ai · SambaNova · OpenRouter · Ollama · Claude){R}")
     print(f"  {C('[9]',CYAN)} Toggle auto-switch on limits  {DIM}(fall back between free providers — never Claude){R}")
-    print(f"  {C('[10]',CYAN)} Toggle anonymous error reports  {DIM}(scrubbed crashes/AI errors — helps us fix bugs){R}")
+    print(f"  {C('[10]',CYAN)} Toggle Insights  {DIM}(scrubbed crashes & playbook failures → next release — OFF by default){R}")
     print(f"  {C('[q]',DIM)} Back to menu")
     try:
         ch = input(f"\n  {BOLD}Choice:{R} ").strip()
@@ -2733,11 +2735,13 @@ def feat_settings(backend, bctx, slog):
         new_state = load_cfg().get("error_reporting", False) is not True
         save_cfg({"error_reporting": new_state})
         if new_state:
-            ok("Anonymous error reports ON — thank you! Scrubbed crashes & AI errors help us fix bugs.")
-            print(f"  {DIM}Sent: version · distro · Python · provider name · error type & scrubbed")
-            print(f"  message. NEVER your prompts, commands, files, keys, emails or IP.{R}")
+            ok("Insights ON — thank you! Scrubbed crashes & playbook failures help the next release.")
+            print(f"  {DIM}Sent: version · distro · Python · provider · fix-class · scrubbed error text.")
+            print(f"  NEVER prompts, raw commands, files, keys, emails, hostname, or IP.{R}")
+            print(f"  {DIM}Channel: private GitHub Issues (label `insight`) + local queue. "
+                  f"Details: PRIVACY.md{R}")
         else:
-            ok("Anonymous error reports OFF — nothing will be sent.")
+            ok("Insights OFF — nothing will be queued or sent.")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  SECTION 3 — SYSTEM CONTEXT COLLECTORS
@@ -6589,6 +6593,16 @@ def _sanitize_tb(tb_text):
     # Cached sudo password if it appears in any repr/locals dump
     if _SESSION_SUDO_PW:
         tb_text = tb_text.replace(_SESSION_SUDO_PW, '[SUDO_PW_REDACTED]')
+    # GitHub PATs (Insights uses a write-only token — never echo it back)
+    tb_text = re.sub(r'\bghp_[A-Za-z0-9]{20,}', '[GITHUB_TOKEN_REDACTED]', tb_text)
+    tb_text = re.sub(r'\bgithub_pat_[A-Za-z0-9_]{20,}', '[GITHUB_TOKEN_REDACTED]', tb_text)
+    # Hostname (coarse machine identity)
+    try:
+        hn = os.uname().nodename
+        if hn and len(hn) > 1:
+            tb_text = tb_text.replace(hn, '[HOST_REDACTED]')
+    except Exception:
+        pass
     return tb_text
 
 # ── Anonymous error reporting (opt-in) ─────────────────────────────────────────
@@ -6669,43 +6683,43 @@ def _sentry_fire(endpoint, event):
 
 def _error_reporting_consent():
     """One-time opt-in prompt (with a full 'see exactly what's sent' preview).
-    Returns True/False and remembers the choice in config."""
+    Returns True/False and remembers the choice in config.
+    Gates both Sentry crash ingest and TuxGenie Insights (GitHub Issues)."""
     print(f"\n  {CYAN}{BOLD}Help improve TuxGenie for everyone?{R}")
-    print(f"  {DIM}TuxGenie can send an anonymous, secret-scrubbed error report so")
+    print(f"  {DIM}TuxGenie Insights can queue an anonymous, secret-scrubbed report so")
     print(f"  this gets fixed in a future update — no need to file anything yourself.{R}")
-    print(f"  {DIM}Included: version · distro · Python version · AI provider name ·")
-    print(f"  the error type & a scrubbed message.  NEVER: your prompts, commands,")
-    print(f"  files, API keys, emails or IP address.{R}")
+    print(f"  {DIM}Included: version · distro · Python · AI provider · fix-class ·")
+    print(f"  scrubbed error text.  NEVER: prompts, raw commands, files, API keys,")
+    print(f"  emails, hostname, or IP. Default is OFF until you say yes.{R}")
     while True:
         try:
-            ans = input(f"\n  Send anonymous error reports? "
+            ans = input(f"\n  Send anonymous Insights reports? "
                         f"[{C('y',GREEN,BOLD)} / {C('n',DIM)} / "
                         f"{C('s',CYAN,BOLD)}=see exactly what's sent]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             ans = "n"
         if ans in ("s", "see", "show"):
-            sample = _build_error_event(
-                "ExampleError", "ExampleError: something went wrong",
-                "Traceback (most recent call last):\n  ...\nExampleError: something went wrong",
-                feature="example", tags={"provider": "gemini"})
-            print(f"\n  {DIM}Exactly this JSON would be sent — nothing else:{R}")
+            sample = _build_insight_report(
+                "playbook", "Example: NVIDIA playbook leftover",
+                fields={"crisis": "nvidia", "strategies": "470_dkms→nouveau",
+                        "fix_class": "dkms_fail"},
+                detail="ExampleError: DKMS build failed (scrubbed sample)")
+            print(f"\n  {DIM}Exactly this JSON would be queued / filed — nothing else:{R}")
             print(textwrap.indent(json.dumps(sample, indent=2), "    "))
             continue
         enabled = ans in ("y", "yes")
         save_cfg({"error_reporting": enabled})
         if enabled:
-            ok("Anonymous error reports are ON. Thank you! Turn off anytime in Settings.")
+            ok("Insights are ON. Thank you! Turn off anytime in Settings → [10].")
         else:
-            info("Error reporting stays OFF. You can turn it on anytime in Settings.")
+            info("Insights stay OFF. You can turn them on anytime in Settings → [10].")
         return enabled
 
 def _send_error_report(exc_type_name, summary, detail, feature="", tags=None, interactive=True):
     """Report a scrubbed error if the user has opted in. Returns True if sent.
-    No-op (silent) when no DSN is configured. Asks for consent once, only in an
-    interactive terminal — never prompts in one-shot/piped runs."""
-    ep = _sentry_endpoint()
-    if ep is None:
-        return False   # reporting not configured — dormant
+    Dual channel: Sentry (crash aggregate) + Insights GitHub Issue / local queue.
+    Asks for consent once, only in an interactive terminal — never prompts in
+    one-shot/piped runs."""
     state = load_cfg().get("error_reporting", None)
     if state is None:
         if not (interactive and sys.stdin.isatty()):
@@ -6713,8 +6727,29 @@ def _send_error_report(exc_type_name, summary, detail, feature="", tags=None, in
         state = _error_reporting_consent()
     if not state:
         return False
-    _sentry_fire(ep, _build_error_event(exc_type_name, summary, detail, feature, tags))
-    return True
+    sent = False
+    ep = _sentry_endpoint()
+    if ep is not None:
+        _sentry_fire(ep, _build_error_event(exc_type_name, summary, detail, feature, tags))
+        sent = True
+    # Also file as an Insight so the pre-release digest sees crashes.
+    try:
+        tags = tags or {}
+        if _send_insight_report(
+            "crash",
+            f"{exc_type_name}: {(summary or '')[:80]}",
+            fields={
+                "feature": feature or "unknown",
+                "provider": tags.get("provider", ""),
+                "fix_class": "crash_or_exception",
+            },
+            detail=detail or summary or "",
+            interactive=False,
+        ):
+            sent = True
+    except Exception:
+        pass
+    return sent
 
 def _report_error_from_exc(exc, feature="", tags=None, interactive=True):
     """Convenience wrapper: scrub an exception's traceback and report it."""
@@ -6722,6 +6757,350 @@ def _report_error_from_exc(exc, feature="", tags=None, interactive=True):
     summary = f"{type(exc).__name__}: {str(exc)[:150]}"
     return _send_error_report(type(exc).__name__, summary, detail,
                               feature=feature, tags=tags, interactive=interactive)
+
+
+# ── TuxGenie Insights (opt-in → private GitHub Issues + local queue) ──────────
+# Complements Sentry crash ingest: structured playbook/upgrade failures land as
+# labeled Issues so the developer can digest them before each release.
+# Token is WRITE-ONLY (issues:write on the inbox repo). Override with
+# TUXGENIE_INSIGHTS_TOKEN / TUXGENIE_INSIGHTS_REPO, or
+# /usr/share/tuxgenie/insights_token (injected at package build when set).
+_INSIGHTS_REPO_DEFAULT = "ramchandragada/tuxgenie"
+_INSIGHTS_TOKEN_DEFAULT = ""  # never commit a real PAT; use env / packaged file
+_INSIGHTS_LABEL = "insight"
+
+
+def _insights_repo() -> str:
+    return (
+        os.environ.get("TUXGENIE_INSIGHTS_REPO", "").strip()
+        or (load_cfg().get("insights_repo") or "").strip()
+        or _INSIGHTS_REPO_DEFAULT
+    )
+
+
+def _insights_token() -> str:
+    tok = (os.environ.get("TUXGENIE_INSIGHTS_TOKEN", "").strip()
+           or (load_cfg().get("insights_token") or "").strip()
+           or _INSIGHTS_TOKEN_DEFAULT)
+    if tok:
+        return tok
+    for path in (
+        "/usr/share/tuxgenie/insights_token",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "insights_token"),
+    ):
+        try:
+            if os.path.isfile(path):
+                with open(path) as f:
+                    t = f.read().strip()
+                if t and not t.startswith("#"):
+                    return t.splitlines()[0].strip()
+        except Exception:
+            continue
+    return ""
+
+
+def _insights_ensure_dir() -> str:
+    try:
+        os.makedirs(INSIGHTS_DIR, mode=0o700, exist_ok=True)
+        os.chmod(INSIGHTS_DIR, 0o700)
+    except Exception:
+        pass
+    return INSIGHTS_DIR
+
+
+def _build_insight_report(kind: str, title: str, fields: dict = None,
+                          detail: str = "") -> dict:
+    """Structured, scrubbed insight payload (local queue + GitHub Issue body)."""
+    fields = dict(fields or {})
+    scrubbed = {str(k)[:40]: _sanitize_tb(str(v))[:500] for k, v in fields.items()}
+    return {
+        "id": os.urandom(8).hex(),
+        "ts": datetime.datetime.now(datetime.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"),
+        "version": __version__,
+        "distro": _distro_tag(),
+        "python": sys.version.split()[0],
+        "kind": (kind or "general")[:40],
+        "title": _sanitize_tb(title or kind)[:120],
+        "fields": scrubbed,
+        "detail": _sanitize_tb(detail or "")[:4000],
+        "suggested_fix_class": (fields.get("fix_class") or fields.get("status")
+                                or kind or "investigate")[:60],
+    }
+
+
+def _insight_issue_title(report: dict) -> str:
+    kind = report.get("kind") or "general"
+    title = report.get("title") or kind
+    return f"[insight:{kind}] {title}"[:200]
+
+
+def _insight_issue_body(report: dict) -> str:
+    lines = [
+        "<!-- tuxgenie-insight -->",
+        f"**Version:** `{report.get('version')}`  ",
+        f"**Distro:** {report.get('distro')}  ",
+        f"**Python:** {report.get('python')}  ",
+        f"**Kind:** `{report.get('kind')}`  ",
+        f"**Suggested fix class:** `{report.get('suggested_fix_class')}`  ",
+        f"**Report id:** `{report.get('id')}`  ",
+        f"**UTC:** {report.get('ts')}",
+        "",
+        "### Fields (scrubbed)",
+    ]
+    for k, v in (report.get("fields") or {}).items():
+        lines.append(f"- **{k}:** `{v}`")
+    if report.get("detail"):
+        lines.extend(["", "### Detail (scrubbed)", "```", report["detail"][:3500], "```"])
+    lines.extend([
+        "",
+        "### For the next release",
+        "Review whether this needs a playbook fix, outcome-gate change, new "
+        "strategy, or a fundamentals fixture. Do not paste secrets back into code.",
+    ])
+    return "\n".join(lines)
+
+
+def _insights_queue_save(report: dict) -> str:
+    """Persist locally (always when opted in). Returns path or ''."""
+    try:
+        _insights_ensure_dir()
+        path = os.path.join(
+            INSIGHTS_DIR,
+            f"{report.get('ts', 'x').replace(':', '')}_{report.get('id')}.json")
+        with open(path, "w") as f:
+            json.dump(report, f, indent=2)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return path
+    except Exception:
+        return ""
+
+
+def _insights_github_fire(report: dict) -> bool:
+    """Create a private-repo Issue. Returns True if the API accepted it."""
+    token = _insights_token()
+    repo = _insights_repo()
+    if not token or "/" not in repo:
+        return False
+    owner, name = repo.split("/", 1)
+    url = f"https://api.github.com/repos/{owner}/{name}/issues"
+    payload = {
+        "title": _insight_issue_title(report),
+        "body": _insight_issue_body(report),
+        "labels": [_INSIGHTS_LABEL],
+    }
+    try:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=data, method="POST",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": f"TuxGenie/{__version__}",
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            return 200 <= getattr(resp, "status", 201) < 300
+    except Exception:
+        # Label may be missing — retry without labels once.
+        try:
+            payload.pop("labels", None)
+            data = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                url, data=data, method="POST",
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {token}",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                    "User-Agent": f"TuxGenie/{__version__}",
+                    "Content-Type": "application/json",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                return 200 <= getattr(resp, "status", 201) < 300
+        except Exception:
+            return False
+
+
+def _send_insight_report(kind: str, title: str, fields: dict = None,
+                         detail: str = "", interactive: bool = True) -> bool:
+    """Opt-in Insights report → local queue + GitHub Issue (if token set)."""
+    state = load_cfg().get("error_reporting", None)
+    if state is None:
+        if not (interactive and sys.stdin.isatty()):
+            return False
+        state = _error_reporting_consent()
+    if not state:
+        return False
+    report = _build_insight_report(kind, title, fields, detail)
+    path = _insights_queue_save(report)
+    if not path:
+        return False
+    if not _insights_token():
+        return True  # queued locally; developer channel not on this build
+    return bool(_insights_github_fire(report))
+
+
+def _offer_insight_after_failure(kind: str, title: str, fields: dict = None,
+                                 detail: str = "") -> None:
+    """Prompt once per failure if unset; send if opted in. Never raises."""
+    if not sys.stdin.isatty():
+        return
+    try:
+        state = load_cfg().get("error_reporting", None)
+        if state is False:
+            return
+        if state is not True:
+            print(f"\n  {DIM}This looks like something TuxGenie should learn from "
+                  f"for a future update.{R}")
+        ok_send = _send_insight_report(
+            kind, title, fields=fields, detail=detail, interactive=True)
+        if ok_send and _insights_token():
+            ok("Insight report sent (scrubbed). Thank you — this feeds the next release.")
+        elif load_cfg().get("error_reporting") is True:
+            info("Insight saved locally (developer channel not configured on this build).")
+    except Exception:
+        pass
+
+
+def _insights_local_reports(limit: int = 50) -> list:
+    out = []
+    try:
+        if not os.path.isdir(INSIGHTS_DIR):
+            return []
+        files = sorted(
+            (os.path.join(INSIGHTS_DIR, n) for n in os.listdir(INSIGHTS_DIR)
+             if n.endswith(".json")),
+            reverse=True,
+        )
+        for path in files[:limit]:
+            try:
+                with open(path) as f:
+                    out.append(json.load(f))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def _insights_fetch_github_open(limit: int = 40) -> list:
+    """List open Issues with title prefix [insight: via gh or API token."""
+    repo = _insights_repo()
+    items = []
+    # Prefer gh CLI when the developer is logged in.
+    try:
+        import subprocess as _sp
+        if shutil.which("gh"):
+            raw = _sp.check_output(
+                ["gh", "issue", "list", "--repo", repo, "--state", "open",
+                 "--limit", str(limit), "--json",
+                 "number,title,createdAt,labels,url,body"],
+                stderr=_sp.DEVNULL, text=True, timeout=30,
+            )
+            for row in json.loads(raw or "[]"):
+                title = row.get("title") or ""
+                labels = [l.get("name") for l in (row.get("labels") or [])]
+                if _INSIGHTS_LABEL in labels or title.startswith("[insight"):
+                    items.append(row)
+            if items:
+                return items
+    except Exception:
+        pass
+    token = _insights_token()
+    if not token or "/" not in repo:
+        return items
+    owner, name = repo.split("/", 1)
+    q = urllib.parse.quote(f'repo:{owner}/{name} is:issue is:open label:{_INSIGHTS_LABEL}')
+    url = f"https://api.github.com/search/issues?q={q}&per_page={limit}"
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "User-Agent": f"TuxGenie/{__version__}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        for row in data.get("items") or []:
+            items.append({
+                "number": row.get("number"),
+                "title": row.get("title"),
+                "createdAt": row.get("created_at"),
+                "url": row.get("html_url"),
+                "body": (row.get("body") or "")[:1500],
+                "labels": [{"name": x.get("name")} for x in (row.get("labels") or [])],
+            })
+    except Exception:
+        pass
+    return items
+
+
+def feat_insights_digest(backend=None, bctx=None, slog=None):
+    """Developer pre-release brief: open Insights + local queue → ranked actions."""
+    hdr("TuxGenie Insights — pre-release digest")
+    print(f"  {DIM}Repo:{R} {_insights_repo()}  {DIM}· label:{R} {_INSIGHTS_LABEL}")
+    print(f"  {DIM}Token configured:{R} "
+          f"{'yes' if _insights_token() else 'no (local queue + gh login still work)'}")
+    remote = _insights_fetch_github_open()
+    local = _insights_local_reports(30)
+    if not remote and not local:
+        info("No open Insights yet. Opt-in reports from users will appear here.")
+        print(f"  {DIM}Create a fine-grained PAT (issues:write) for {_insights_repo()},")
+        print(f"  add label `{_INSIGHTS_LABEL}`, set TUXGENIE_INSIGHTS_TOKEN, "
+              f"and ship it via the release secret.{R}")
+        return
+
+    # Rank by kind frequency.
+    counts = {}
+    samples = {}
+    for src, rows in (("github", remote), ("local", local)):
+        for row in rows:
+            if src == "github":
+                title = row.get("title") or ""
+                m = re.match(r"\[insight:([^\]]+)\]\s*(.*)$", title)
+                kind = (m.group(1) if m else "general").strip() or "general"
+                summary = (m.group(2) if m else title)[:80]
+                fix = ""
+                body = row.get("body") or ""
+                fm = re.search(r"Suggested fix class:\s*`([^`]+)`", body)
+                if fm:
+                    fix = fm.group(1)
+                key = kind
+                counts[key] = counts.get(key, 0) + 1
+                samples.setdefault(key, {
+                    "title": summary, "fix": fix, "url": row.get("url"),
+                    "n": row.get("number"),
+                })
+            else:
+                kind = (row.get("kind") or "general").strip()
+                counts[kind] = counts.get(kind, 0) + 1
+                samples.setdefault(kind, {
+                    "title": row.get("title"),
+                    "fix": row.get("suggested_fix_class"),
+                    "url": "",
+                    "n": "",
+                })
+
+    print(f"\n  {BOLD}Ranked for the next release:{R}\n")
+    for i, (kind, n) in enumerate(sorted(counts.items(), key=lambda x: -x[1]), 1):
+        s = samples.get(kind) or {}
+        fix = s.get("fix") or kind
+        print(f"  {C(f'{i}.', CYAN)} {BOLD}{kind}{R}  {DIM}×{n}{R}")
+        print(f"      {DIM}example:{R} {s.get('title') or '—'}")
+        print(f"      {YELLOW}→ evolve / fix:{R} {fix}")
+        if s.get("url"):
+            print(f"      {DIM}{s['url']}{R}")
+    print(f"\n  {DIM}Open Issues: {len(remote)}  ·  Local queue: {len(local)}{R}")
+    print(f"  {DIM}Ship a playbook/test change for the top items, then close those Issues.{R}")
+
 
 _RATING_ASKED = False
 
@@ -8793,6 +9172,19 @@ def feat_updates(backend, bctx, slog):
                     print(f"  {DIM}Wait a few minutes and run [12] again — or:{R}")
                     print(f"  {CYAN}sudo apt-get -o Acquire::ForceIPv4=true update "
                           f"&& sudo apt-get upgrade -y --fix-missing{R}")
+                    try:
+                        _offer_insight_after_failure(
+                            "apt_fetch",
+                            f"apt upgrade fetch failure · {len(remaining)} remaining",
+                            fields={
+                                "fix_class": "fetch",
+                                "remaining": str(len(remaining)),
+                                "retried_ipv4": str(bool(_retried)),
+                            },
+                            detail=_sanitize_tb(up_blob)[:1500],
+                        )
+                    except Exception:
+                        pass
                 elif status == "phased":
                     warn(f"{len(remaining)} update(s) are being rolled out gradually by "
                          f"Ubuntu (\"phased updates\") and are held back for now.")
@@ -12952,6 +13344,21 @@ def _run_local_playbook(title, collect, show, build, backend, bctx, slog,
         done_msg=done_msg or "Done. You can re-run this from the menu anytime.",
         aborted=aborted,
     )
+    if needed and not aborted:
+        try:
+            _offer_insight_after_failure(
+                "playbook",
+                f"Playbook leftover · {title[:60]}",
+                fields={
+                    "source": (source or "playbook")[:40],
+                    "applied": str(applied),
+                    "fix_class": "playbook_leftover",
+                },
+                detail=_sanitize_tb(
+                    f"title={title}\nsource={source}\napplied={applied}")[:800],
+            )
+        except Exception:
+            pass
 
 
 # ── Phase B — Crisis playbooks (deterministic first, AI optional) ─────────────
@@ -13961,6 +14368,25 @@ def _run_crisis_playbook(kind, backend, bctx, slog):
         done_msg="Done. You can re-run this from the menu anytime.",
         aborted=aborted,
     )
+    if needed and not aborted:
+        try:
+            _offer_insight_after_failure(
+                f"crisis_{kind}",
+                f"{kind} crisis leftover after playbook",
+                fields={
+                    "crisis": kind,
+                    "strategies": "→".join(strategies_tried)[:120] or "none",
+                    "applied": str(applied),
+                    "outcome": outcome,
+                    "fix_class": (
+                        "user_said_no" if outcome == "no" else "crisis_leftover"),
+                },
+                detail=_sanitize_tb(
+                    f"strategies={strategies_tried}\napplied={applied}\n"
+                    f"outcome={outcome}")[:800],
+            )
+        except Exception:
+            pass
     if kind == "nvidia":
         _drivers_soft_gl_followup()
 
@@ -19140,6 +19566,7 @@ def main():
   tuxgenie "my wifi is not working" # One-shot fix (no menu)
   tuxgenie --feature health         # Run a specific feature directly
   tuxgenie --self-update            # Check for a newer TuxGenie release
+  tuxgenie --insights-digest        # Developer pre-release Insights brief
 """,
     )
     parser.add_argument("--version", action="version", version=f"TuxGenie {__version__}")
@@ -19166,6 +19593,10 @@ def main():
     parser.add_argument(
         "--digest", action="store_true",
         help="Show the weekly health digest (force-runs even if <7 days since last)"
+    )
+    parser.add_argument(
+        "--insights-digest", action="store_true",
+        help="Developer pre-release brief: open Insights Issues + local queue"
     )
     parser.add_argument(
         "--monitor", action="store_true",
@@ -19206,6 +19637,13 @@ def main():
         _init_light_theme()
         _crash_mark_clean()
         _weekly_digest(force=True)
+        return
+
+    # ── Insights digest (developer pre-release brief) ────────────────────────
+    if args.insights_digest:
+        _init_light_theme()
+        _crash_mark_clean()
+        feat_insights_digest()
         return
 
     _init_light_theme()

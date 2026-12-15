@@ -1895,12 +1895,20 @@ class TestErrorReporting:
         tg.CFG_FILE = os.path.join(self._dir, "config.json")
         self._orig_dsn = tg._SENTRY_DSN
         self._orig_fire = tg._sentry_fire
+        self._orig_insights_dir = tg.INSIGHTS_DIR
+        tg.INSIGHTS_DIR = os.path.join(self._dir, "insights")
+        self._orig_insights_token = tg._INSIGHTS_TOKEN_DEFAULT
+        tg._INSIGHTS_TOKEN_DEFAULT = ""
+        os.environ.pop("TUXGENIE_INSIGHTS_TOKEN", None)
 
     def teardown_method(self):
         tg.CFG_FILE = self._orig
         tg._SENTRY_DSN = self._orig_dsn
         tg._sentry_fire = self._orig_fire
+        tg.INSIGHTS_DIR = self._orig_insights_dir
+        tg._INSIGHTS_TOKEN_DEFAULT = self._orig_insights_token
         os.environ.pop("TUXGENIE_SENTRY_DSN", None)
+        os.environ.pop("TUXGENIE_INSIGHTS_TOKEN", None)
 
     def test_scrubber_redacts_every_secret_type(self):
         raw = ("AIzaSyD" + "a" * 30 + " gsk_" + "b" * 40 + " sk-ant-" + "c" * 60
@@ -1961,14 +1969,16 @@ class TestErrorReporting:
         assert tg._send_error_report("E", "E: x", "d", interactive=False) is True
         assert len(sent) == 1
 
-    def test_send_is_noop_without_dsn(self):
+    def test_send_without_dsn_still_queues_insight(self):
+        """No Sentry DSN → Sentry silent; Insights local queue still works when opted in."""
         tg._SENTRY_DSN = ""
         os.environ.pop("TUXGENIE_SENTRY_DSN", None)
         fired = []
         tg._sentry_fire = lambda ep, ev: fired.append(ev)
         tg.save_cfg({"error_reporting": True})
-        assert tg._send_error_report("E", "E: x", "d", interactive=False) is False
+        assert tg._send_error_report("E", "E: x", "d", interactive=False) is True
         assert fired == []
+        assert tg._insights_local_reports(5), "expected a local Insights queue file"
 
     def test_user_actionable_errors_excluded(self):
         # Auth / config / network problems are the user's to fix, not bugs.
@@ -1986,6 +1996,77 @@ class TestErrorReporting:
         assert not tg._is_user_actionable_error(KeyError("tool_result"))
         assert not tg._is_user_actionable_error(
             ValueError("could not parse response: expecting value line 1"))
+
+
+class TestInsights:
+    """Opt-in Insights → local queue + optional GitHub Issues (Phase A/B)."""
+
+    def setup_method(self):
+        self._orig_cfg = tg.CFG_FILE
+        self._dir = tempfile.mkdtemp()
+        tg.CFG_FILE = os.path.join(self._dir, "config.json")
+        self._orig_insights = tg.INSIGHTS_DIR
+        tg.INSIGHTS_DIR = os.path.join(self._dir, "insights")
+        self._orig_tok = tg._INSIGHTS_TOKEN_DEFAULT
+        tg._INSIGHTS_TOKEN_DEFAULT = ""
+        os.environ.pop("TUXGENIE_INSIGHTS_TOKEN", None)
+        self._orig_fire = tg._insights_github_fire
+
+    def teardown_method(self):
+        tg.CFG_FILE = self._orig_cfg
+        tg.INSIGHTS_DIR = self._orig_insights
+        tg._INSIGHTS_TOKEN_DEFAULT = self._orig_tok
+        tg._insights_github_fire = self._orig_fire
+        os.environ.pop("TUXGENIE_INSIGHTS_TOKEN", None)
+
+    def test_build_insight_report_is_scrubbed(self):
+        report = tg._build_insight_report(
+            "apt_fetch", "mirror 404",
+            fields={"fix_class": "fetch", "note": "AIzaSyD" + "a" * 30},
+            detail="failed at " + os.path.expanduser("~") + "/secret")
+        assert report["kind"] == "apt_fetch"
+        assert report["suggested_fix_class"] == "fetch"
+        assert "AIzaSyD" not in json.dumps(report)
+        assert os.path.expanduser("~") not in report["detail"]
+        assert "~" in report["detail"] or "/home/<user>" in report["detail"]
+
+    def test_send_insight_consent_gated(self):
+        fired = []
+        tg._insights_github_fire = lambda r: fired.append(r) or True
+        tg.save_cfg({})
+        assert tg._send_insight_report("x", "t", interactive=False) is False
+        assert fired == []
+        tg.save_cfg({"error_reporting": False})
+        assert tg._send_insight_report("x", "t", interactive=False) is False
+        tg.save_cfg({"error_reporting": True})
+        # No token → still True (local queue only).
+        assert tg._send_insight_report("playbook", "leftover", interactive=False) is True
+        assert fired == []
+        assert len(tg._insights_local_reports(5)) >= 1
+
+    def test_github_fire_skipped_without_token(self):
+        tg._INSIGHTS_TOKEN_DEFAULT = ""
+        os.environ.pop("TUXGENIE_INSIGHTS_TOKEN", None)
+        report = tg._build_insight_report("crash", "boom")
+        assert tg._insights_github_fire(report) is False
+
+    def test_issue_title_and_body_shape(self):
+        report = tg._build_insight_report(
+            "crisis_nvidia", "DKMS failed",
+            fields={"fix_class": "dkms_fail", "strategies": "470→nouveau"})
+        title = tg._insight_issue_title(report)
+        body = tg._insight_issue_body(report)
+        assert title.startswith("[insight:crisis_nvidia]")
+        assert "<!-- tuxgenie-insight -->" in body
+        assert "dkms_fail" in body
+        assert report["id"] in body
+
+    def test_insights_digest_cli_flag_exists(self):
+        src = open(os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                                "tuxgenie.py")).read()
+        assert "--insights-digest" in src
+        assert "feat_insights_digest" in src
+        assert "_offer_insight_after_failure" in src
 
 
 class TestTransparency:
@@ -2011,6 +2092,10 @@ class TestTransparency:
         assert "opt-in" in body or "opt in" in body
         # Must promise IP address is never sent — our key differentiator vs. default Sentry.
         assert "ip address" in body and "never sent" in body
+        # Insights dual channel must be named so users know where reports go.
+        assert "insights" in body
+        assert "github" in body
+        assert "write-only" in body or "issues:write" in body
 
     def test_no_analytics_sdks_in_source(self):
         """No third-party analytics/tracking SDKs, and no PII telemetry.
