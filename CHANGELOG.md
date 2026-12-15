@@ -1,6 +1,15 @@
 # Changelog
 
+## 7.40.0
+
+Left panel Quick Actions no longer clip on Zorin (40% deck):
+
+- CSS Grid used plain `1fr 1fr`, which keeps a min-content floor and sliced the left tile column off-screen in the narrow control deck.
+- Columns are now `minmax(0, 1fr)`; single-column kicks in at ≤560px (typical 40% of a 1280 window).
+- Light GTK deck uses one FlowBox column so tiles stay fully visible.
+
 ## 7.39.0
+
 
 Drivers: honest NVIDIA repair for Zorin / Ubuntu (incl. GT 710 / Kepler):
 

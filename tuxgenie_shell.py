@@ -24,7 +24,7 @@ import sys
 import threading
 
 APP_ID = "com.tuxgenie.TuxGenie"
-VERSION = "7.39.0"
+VERSION = "7.40.0"
 # WebKitGTK routinely eats multiple GB of RSS. On small PCs (Mint XFCE thin
 # clients, ≤8 GB laptops) prefer the GTK button deck unless the user forces
 # the modern panel with TUXGENIE_FORCE_WEBKIT=1. Also skip WebKit when
@@ -383,7 +383,7 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
   }
   * { box-sizing: border-box; }
   html, body {
-    margin: 0; height: 100%;
+    margin: 0; height: 100%; width: 100%; max-width: 100%;
     font-family: "Ubuntu Sans", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -392,9 +392,11 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
     background: var(--fog);
     color-scheme: light only;
     overflow: hidden;
+    overflow-x: hidden;
   }
   .app {
     display: flex; flex-direction: column; height: 100%; min-height: 0;
+    width: 100%; max-width: 100%; overflow-x: hidden;
     position: relative;
     background:
       radial-gradient(880px 380px at 0% -10%, #b8f4f866, transparent 58%),
@@ -468,8 +470,10 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
   }
 
   .panel {
-    display: none; flex: 1; min-height: 0; flex-direction: column;
+    display: none; flex: 1; min-height: 0; min-width: 0; width: 100%;
+    flex-direction: column;
     position: relative; z-index: 1;
+    overflow-x: hidden;
   }
   .panel.active { display: flex; animation: panelIn .35s var(--ease) both; }
   @keyframes panelIn {
@@ -734,17 +738,24 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
 
   /* action-cards: flat 2-col tiles (Zorin / WebKitGTK — no native glossy chrome) */
   .grid {
-    flex: 1; overflow: auto; padding: 2px 12px 14px;
+    flex: 1; min-width: 0; width: 100%;
+    overflow-x: hidden; overflow-y: auto; padding: 2px 12px 14px;
     display: -webkit-box; display: -webkit-flex; display: flex;
+    -webkit-box-orient: vertical; -webkit-box-direction: normal;
     -webkit-flex-direction: column; flex-direction: column;
     -webkit-align-content: flex-start; align-content: flex-start;
     gap: 12px;
   }
-  .qa-block { width: 100%; }
+  .qa-block { width: 100%; min-width: 0; max-width: 100%; }
+  /* minmax(0,1fr): plain 1fr keeps min-content and clips the left column in the
+     ~40% deck (classic CSS Grid blowout on Zorin / WebKitGTK). */
   .qa-row {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 8px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
   }
   .sec-inline {
     width: 100%;
@@ -764,10 +775,12 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
   .tile {
     -webkit-appearance: none; appearance: none;
     display: -webkit-box; display: -webkit-flex; display: flex;
+    -webkit-box-orient: horizontal; -webkit-box-direction: normal;
     -webkit-box-align: start; -webkit-align-items: flex-start; align-items: flex-start;
     gap: 10px;
     width: 100%;
-    max-width: none;
+    min-width: 0;
+    max-width: 100%;
     border: 1px solid rgba(16,48,60,.16);
     border-radius: 14px;
     background: var(--card-bg);
@@ -1023,8 +1036,8 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
     .pulse-card { padding: 6px 3px 5px; gap: 2px; border-radius: 12px; }
     .pulse-card .s { display: none; }
   }
-  /* Narrow laptops / small window split */
-  @media (max-width: 480px) {
+  /* Narrow laptops / 40% split (~512px on 1280 windows): one Quick Actions column */
+  @media (max-width: 560px) {
     .top { padding: 8px 10px 0; }
     .logo { font-size: clamp(1.45rem, 7vw, 2rem); }
     .hero { margin: 6px 10px 0; min-height: 58px; }
@@ -1036,7 +1049,7 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
     .dial-val { font-size: .76rem; }
     .pulse-card { border-radius: 12px; padding: 6px 3px 6px; gap: 2px; }
     .grid { padding: 2px 8px 8px; gap: 10px; }
-    .qa-row { grid-template-columns: 1fr; gap: 7px; }
+    .qa-row { grid-template-columns: minmax(0, 1fr); gap: 7px; }
     .tile { padding: 10px 11px; }
     .tile .name { font-size: .8rem; }
   }
@@ -1842,6 +1855,13 @@ class UnifiedShell:
 
         left = self._build_left()
         self._left = left
+        try:
+            # Allow the 40% deck to shrink without GTK keeping a huge min width
+            # (that used to clip Quick Actions tiles on Zorin).
+            left.set_hexpand(False)
+            left.set_size_request(280, -1)
+        except Exception:
+            pass
         right = self._build_terminal()
         # GUI stays compact; extra window width goes to the live terminal.
         paned.pack1(left, False, True)
@@ -2645,7 +2665,8 @@ class UnifiedShell:
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         grid = Gtk.FlowBox()
         grid.set_valign(Gtk.Align.START)
-        grid.set_max_children_per_line(2)
+        # Left deck is ~40% of the window — two FlowBox columns clip on Zorin.
+        grid.set_max_children_per_line(1)
         grid.set_selection_mode(Gtk.SelectionMode.NONE)
         grid.set_homogeneous(True)
         grid.set_column_spacing(8)

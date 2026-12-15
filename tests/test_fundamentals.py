@@ -1680,7 +1680,9 @@ class TestUnifiedShell:
         assert "action-cards" in html
         assert "flex-wrap: wrap" in html
         assert "qa-row" in html
-        assert "grid-template-columns: 1fr 1fr" in html
+        assert "minmax(0, 1fr) minmax(0, 1fr)" in html
+        # Narrow left deck must collapse to one column (not clip the left tile).
+        assert "max-width: 560px" in html
         assert "max-width: 11.5rem" not in html  # no more cramped glossy pills
         assert "data-pulse=\"cpu\"" in html
         assert "PC config" in html
