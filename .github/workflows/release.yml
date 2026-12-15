@@ -81,7 +81,12 @@ jobs:
 
       - name: Build .deb
         if: steps.check.outputs.exists == 'false'
-        run: TUXGENIE_VERSION=${{ steps.ver.outputs.VERSION }} python3 create_deb.py
+        env:
+          TUXGENIE_VERSION: ${{ steps.ver.outputs.VERSION }}
+          # Optional write-only GitHub PAT (issues:write) for Insights Issues.
+          # Empty secret → token file omitted; local queue still works.
+          TUXGENIE_INSIGHTS_TOKEN: ${{ secrets.TUXGENIE_INSIGHTS_TOKEN }}
+        run: python3 create_deb.py
 
       - name: Checksum .deb
         if: steps.check.outputs.exists == 'false'

@@ -227,6 +227,15 @@ if os.path.exists(_community_path):
 else:
     COMMUNITY_FIXES = b'{"version": 1, "entries": []}\n'
 
+# Optional Insights write-only token (GitHub Issues). Only packaged when the
+# release workflow sets TUXGENIE_INSIGHTS_TOKEN — never commit a real PAT.
+_INSIGHTS_TOKEN = (os.environ.get("TUXGENIE_INSIGHTS_TOKEN") or "").strip()
+INSIGHTS_TOKEN_BYTES = (
+    (_INSIGHTS_TOKEN.splitlines()[0].strip() + "\n").encode("utf-8")
+    if _INSIGHTS_TOKEN and not _INSIGHTS_TOKEN.startswith("#")
+    else None
+)
+
 # ── Icons at standard hicolor sizes ──────────────────────────────────────────
 # Prefer the polished designed icon (assets/tuxgenie-<size>.png, rendered from
 # assets/tuxgenie.svg — the single brand source used app-wide and on the site).
@@ -829,6 +838,10 @@ data_entries = [
      "type": "file", "data": DESKTOP_ENTRY,                              "mode": 0o644},
     {"path": "./usr/share/tuxgenie/community_fixes.json",
      "type": "file", "data": COMMUNITY_FIXES,                            "mode": 0o644},
+] + ([
+    {"path": "./usr/share/tuxgenie/insights_token",
+     "type": "file", "data": INSIGHTS_TOKEN_BYTES,                       "mode": 0o644},
+] if INSIGHTS_TOKEN_BYTES else []) + [
     # Icons - hicolor theme, 6 sizes. Installed under BOTH the classic name
     # (tuxgenie, used by notify-send and Icon=) and the app-id name
     # (com.tuxgenie.TuxGenie) so GNOME resolves the window icon either way.
