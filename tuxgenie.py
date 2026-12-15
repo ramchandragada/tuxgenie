@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.32.0"
+__version__ = "7.33.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -3197,6 +3197,59 @@ def memory_pressure_level() -> str:
     return "ok"
 
 
+# Soft/CPU GL markers (GNOME Settings: "Software Rendering")
+_SOFT_GL_MARKERS = (
+    "llvmpipe", "softpipe", "swrast", "software rasterizer",
+    "microsoft basic render", "gdi generic", "mesa offscreen",
+)
+_GL_RENDERER_CACHE = None  # (soft: bool, renderer: str) once per process
+
+
+def gl_renderer_info() -> tuple:
+    """Return (is_software_renderer, renderer_name). Cached; fast after first call.
+
+    i5-12400F / Ryzen 'F' / 'G'-less boxes with a discrete GPU often boot into
+    llvmpipe when NVIDIA/AMD drivers are missing — WebKitGTK then paints the
+    Home deck but live JS updates (pulse dials) can stall on '—'.
+    """
+    global _GL_RENDERER_CACHE
+    if _GL_RENDERER_CACHE is not None:
+        return _GL_RENDERER_CACHE
+    env = (os.environ.get("LIBGL_ALWAYS_SOFTWARE") or "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        _GL_RENDERER_CACHE = (True, "LIBGL_ALWAYS_SOFTWARE")
+        return _GL_RENDERER_CACHE
+    renderer = ""
+    try:
+        # -B is brief; 3s cap so pulse never blocks the UI thread long.
+        raw = _r(
+            "command -v glxinfo >/dev/null && "
+            "glxinfo -B 2>/dev/null | grep -i 'OpenGL renderer' | head -1",
+            t=3,
+        ) or ""
+        if ":" in raw:
+            renderer = raw.split(":", 1)[1].strip()
+        else:
+            renderer = raw.strip()
+    except Exception:
+        renderer = ""
+    if not renderer:
+        # No glxinfo — infer from DRM nodes (still better than silence).
+        try:
+            dri = [n for n in os.listdir("/dev/dri") if n.startswith("card")]
+            if not dri:
+                _GL_RENDERER_CACHE = (True, "no /dev/dri GPU")
+                return _GL_RENDERER_CACHE
+        except Exception:
+            pass
+        _GL_RENDERER_CACHE = (False, "")
+        return _GL_RENDERER_CACHE
+    low = renderer.lower()
+    soft = any(m in low for m in _SOFT_GL_MARKERS)
+    _GL_RENDERER_CACHE = (soft, renderer)
+    return _GL_RENDERER_CACHE
+
+
 def gui_system_pulse() -> dict:
     """Fast no-AI snapshot for Unified Shell Home widgets (CPU/mem/disk/PC)."""
     # Memory
@@ -3255,6 +3308,16 @@ def gui_system_pulse() -> dict:
     if self_rss_kb >= 400 * 1024:  # ≥ ~400 MiB resident
         mem_label += f" · TuxGenie ~{_gb(self_rss_kb):g} GB"
 
+    soft_render, gl_renderer = gl_renderer_info()
+    pc_action = "drivers" if soft_render else "hardware"
+    if soft_render:
+        tip = (gl_renderer[:48] + "…") if len(gl_renderer) > 48 else (gl_renderer or "llvmpipe")
+        pc_label = f"Software GL · {tip}"
+        gpu_hint = "Graphics are software-rendered — open Drivers / NVIDIA to fix"
+    else:
+        pc_label = f"{kernel} · {arch}"
+        gpu_hint = ""
+
     return {
         "cpu_pct": cpu_pct,
         "cpu_label": f"{cpu_pct:.0f}% used · {ncpu} cores",
@@ -3267,12 +3330,15 @@ def gui_system_pulse() -> dict:
         "mem_warn": mem_pct >= 85,
         "cpu_warn": cpu_pct >= 85,
         "pc_title": pretty or "This PC",
-        "pc_label": f"{kernel} · {arch}",
+        "pc_label": pc_label,
+        "soft_render": soft_render,
+        "gl_renderer": gl_renderer or "",
+        "gpu_hint": gpu_hint,
         "actions": {
             "cpu": "health",
             "mem": "health",
             "disk": "disk",
-            "pc": "hardware",
+            "pc": pc_action,
         },
     }
 
