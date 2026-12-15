@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.36.0
+
+Always start the graphical left panel — even in a crisis:
+
+- Desktop launcher no longer skips `tuxgenie-app` when free RAM is &lt;512 MB.
+- Under low RAM it forces the light deck (`TUXGENIE_LITE` + `TUXGENIE_LIGHT_DECK`) so the Fix / Drivers / Install tiles still appear.
+- Soft GL / missing drivers already prefer the light panel (7.34+); together this keeps TuxGenie usable when the PC is broken — the reason people open it.
+
 ## 7.35.0
 
 Light panel chrome — no more dark tab / Ask strip:

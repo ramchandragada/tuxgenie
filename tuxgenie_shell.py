@@ -3,7 +3,11 @@
 """
 TuxGenie Unified Shell — flagship desktop app.
 
-  ~40% modern control deck (WebKitGTK)  |  ~60% live VTE terminal
+  ~40% modern control deck (WebKitGTK or light GTK)  |  ~60% live VTE terminal
+
+Startup invariant: the graphical left panel must open even when the PC is
+broken (software GL / missing drivers, low free RAM). Prefer the light GTK
+deck in those cases; never require a healthy GPU or abundant RAM to start.
 
 Tabs: Home (ask + quick actions) · App Store · My Apps.
 Install/Remove clicks feed the live TuxGenie session on the right
@@ -20,7 +24,7 @@ import sys
 import threading
 
 APP_ID = "com.tuxgenie.TuxGenie"
-VERSION = "7.35.0"
+VERSION = "7.36.0"
 # WebKitGTK routinely eats multiple GB of RSS. On small PCs (Mint XFCE thin
 # clients, ≤8 GB laptops) prefer the GTK button deck unless the user forces
 # the modern panel with TUXGENIE_FORCE_WEBKIT=1. Also skip WebKit when

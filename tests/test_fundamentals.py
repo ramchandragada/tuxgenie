@@ -1412,11 +1412,16 @@ class TestPhaseDBeginnerGui:
         # LAUNCHER_GUI blob: app before --gui
         i = src.find("LAUNCHER_GUI")
         assert i > 0
-        chunk = src[i:i + 1200]
+        chunk = src[i:i + 1800]
         assert chunk.find("tuxgenie-app") < chunk.find("tuxgenie --gui")
         assert 'rc" != "3"' in src or '[ "$rc" != "3" ]' in src
         assert 'rc" != "2"' in src or '[ "$rc" != "2" ]' in src
         assert "python3-tk" in src
+        # Crisis still opens GRAPHICAL left panel (never skip tuxgenie-app on LITE)
+        assert "TUXGENIE_LIGHT_DECK=1" in src
+        assert 'if [ "$LITE" != "1" ]' not in src
+        assert "defeated the product" in src
+        assert src.count("tuxgenie-app") >= 2  # postinst + LAUNCHER_GUI
 
     def test_gui_visual_helpers(self):
         # Colour math + tile accents power the modern animated window.
