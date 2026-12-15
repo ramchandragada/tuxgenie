@@ -1560,6 +1560,8 @@ class TestUnifiedShell:
         assert "_kick_webkit_pulse_once" in src
         assert "_on_wk_pulse_tick" in src
         assert "_run_webview_js" in src
+        assert "_arm_light_pulse" in src
+        assert "_software_gl" in src
         assert "gl_renderer_info" in open(os.path.join(ROOT, "tuxgenie.py")).read()
         # Ubuntu / Debian GUI polish — no color-mix; always-light deck (ignore desktop dark)
         assert "color-mix(" not in html
@@ -1790,6 +1792,7 @@ class TestCatalogOfficialIcons:
         monkeypatch.delenv("TUXGENIE_FORCE_WEBKIT", raising=False)
         monkeypatch.delenv("TUXGENIE_LIGHT_DECK", raising=False)
         monkeypatch.delenv("TUXGENIE_LITE", raising=False)
+        monkeypatch.setattr(sh, "_software_gl", lambda: False)
         monkeypatch.setattr(sh, "_host_ram_gib", lambda: 5.7)
         monkeypatch.setattr(sh, "_host_mem_available_gib", lambda: 3.0)
         assert sh._prefer_light_deck() is True
@@ -1802,6 +1805,30 @@ class TestCatalogOfficialIcons:
         monkeypatch.setenv("TUXGENIE_FORCE_WEBKIT", "1")
         monkeypatch.setattr(sh, "_host_ram_gib", lambda: 5.7)
         assert sh._prefer_light_deck() is False
+
+    def test_prefer_light_deck_on_software_gl(self, monkeypatch):
+        import tuxgenie_shell as sh
+        monkeypatch.delenv("TUXGENIE_FORCE_WEBKIT", raising=False)
+        monkeypatch.delenv("TUXGENIE_LIGHT_DECK", raising=False)
+        monkeypatch.delenv("TUXGENIE_LITE", raising=False)
+        monkeypatch.setattr(sh, "_host_ram_gib", lambda: 48.0)
+        monkeypatch.setattr(sh, "_host_mem_available_gib", lambda: 40.0)
+        monkeypatch.setattr(sh, "_software_gl", lambda: True)
+        assert sh._prefer_light_deck() is True
+        monkeypatch.setenv("TUXGENIE_FORCE_WEBKIT", "1")
+        assert sh._prefer_light_deck() is False
+
+    def test_swap_deck_arms_light_pulse(self):
+        import tuxgenie_shell as sh
+        src = open(os.path.join(ROOT, "tuxgenie_shell.py")).read()
+        assert "_arm_light_pulse" in src
+        assert "self._arm_light_pulse()" in src
+        # Mid-session WebKit blank fallback must arm meters
+        assert src.find("def _swap_deck_to_gtk") < src.find(
+            "self._arm_light_pulse()",
+            src.find("def _swap_deck_to_gtk"))
+        assert "_software_gl" in src
+        assert "software graphics" in src
 
     def test_memory_pressure_and_scrollback(self, monkeypatch):
         import tuxgenie_shell as sh

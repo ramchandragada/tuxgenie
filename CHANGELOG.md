@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.34.0
+
+Light-panel pulse meters after WebKit blank fallback:
+
+- When WebKit paints blank (common on software GL) and swaps to the button panel, **arm This PC meters** — Disk/PC no longer stay on `—`.
+- Prefer the light deck up front when software rendering is detected (skip the blank WebKit flash).
+- Soft-GL note points at Drivers / NVIDIA.
+
 ## 7.33.0
 
 Unified Shell pulse dials no longer stick on `—` under software rendering:
