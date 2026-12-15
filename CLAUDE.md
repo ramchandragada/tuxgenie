@@ -120,6 +120,10 @@ finish the task on Claude — paid, so only after an explicit "yes"
   terminals). Source: `tuxgenie_shell.py`.
 - Desktop launcher (`tuxgenie-gui`) order: **Unified Shell → Tk `--gui` → plain
   terminal**. Exit 3 = GTK/VTE missing; exit 2 = Tk missing.
+- **Always start graphically with a left panel** when GTK is available — even
+  under software GL / missing drivers or low free RAM. Crisis mode forces the
+  light GTK deck (`TUXGENIE_LITE` + `TUXGENIE_LIGHT_DECK`); never skip
+  `tuxgenie-app` just because the PC is broken (that is when users open it).
 - Recommends: `python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-vte-2.91`,
   `gir1.2-webkit2-4.1` (WebKit optional — GTK button deck fallback).
 - Approvals (`y/n`) stay in the live terminal pane.

@@ -393,18 +393,22 @@ case "$1" in
 # TuxGenie GUI launcher - opens tuxgenie as an app-like, single-instance window.
 # Avoid x-terminal-emulator (can resolve to Warp on 26.04+).
 
-# Critical free RAM (<512 MiB): skip GTK/WebKit/Tk -- plain terminal CLI only.
-# TuxGenie is often opened *because* the PC is already out of memory.
+# Low free RAM / crisis: still open the GRAPHICAL left panel. Skipping the GUI
+# defeated the product - users open TuxGenie *because* the PC is broken
+# (OOM, missing GPU drivers / software GL). Force the light deck (no WebKit).
 AVAIL_KB=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo "")
 LITE=0
 if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt 524288 ]; then
     LITE=1
 fi
 case "${TUXGENIE_LITE:-}" in 1|true|yes|YES|True) LITE=1 ;; esac
+if [ "$LITE" = "1" ]; then
+    export TUXGENIE_LITE=1
+    export TUXGENIE_LIGHT_DECK=1
+fi
 
-if [ "$LITE" != "1" ]; then
-# Unified Shell first (WebKit/GTK control deck + live VTE). Exit 3 = GTK/VTE
-# unavailable or spawn failed -> fall through.
+# Unified Shell first (light GTK deck under crisis; WebKit when healthy).
+# Exit 3 = GTK/VTE unavailable or spawn failed -> fall through.
 if command -v tuxgenie-app >/dev/null 2>&1; then
     tuxgenie-app
     rc=$?
@@ -416,7 +420,6 @@ if command -v tuxgenie >/dev/null 2>&1; then
     tuxgenie --gui
     rc=$?
     [ "$rc" != "2" ] && exit "$rc"
-fi
 fi
 
 LOCK="${XDG_RUNTIME_DIR:-/tmp}/tuxgenie-$(id -u).lock"
@@ -558,18 +561,22 @@ LAUNCHER_GUI = b"""\
 # Note: we intentionally avoid x-terminal-emulator because on Ubuntu 26.04+
 # it can resolve to Warp Terminal, which doesn't accept the standard -e flag.
 
-# Critical free RAM (<512 MiB): skip GTK/WebKit/Tk -- plain terminal CLI only.
-# TuxGenie is often opened *because* the PC is already out of memory.
+# Low free RAM / crisis: still open the GRAPHICAL left panel. Skipping the GUI
+# defeated the product - users open TuxGenie *because* the PC is broken
+# (OOM, missing GPU drivers / software GL). Force the light deck (no WebKit).
 AVAIL_KB=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo "")
 LITE=0
 if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt 524288 ]; then
     LITE=1
 fi
 case "${TUXGENIE_LITE:-}" in 1|true|yes|YES|True) LITE=1 ;; esac
+if [ "$LITE" = "1" ]; then
+    export TUXGENIE_LITE=1
+    export TUXGENIE_LIGHT_DECK=1
+fi
 
-if [ "$LITE" != "1" ]; then
-# Unified Shell first (WebKit/GTK + live VTE). Exit 3 = GTK/VTE unavailable
-# or spawn failed -> fall through to Tk / plain terminal.
+# Unified Shell first (light GTK deck under crisis; WebKit when healthy).
+# Exit 3 = GTK/VTE unavailable or spawn failed -> fall through to Tk / terminal.
 if command -v tuxgenie-app >/dev/null 2>&1; then
     tuxgenie-app
     rc=$?
@@ -582,7 +589,6 @@ if command -v tuxgenie >/dev/null 2>&1; then
     tuxgenie --gui
     rc=$?
     [ "$rc" != "2" ] && exit "$rc"
-fi
 fi
 
 LOCK="${XDG_RUNTIME_DIR:-/tmp}/tuxgenie-$(id -u).lock"
