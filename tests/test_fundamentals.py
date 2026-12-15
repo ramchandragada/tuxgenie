@@ -1108,24 +1108,30 @@ class TestCrisisPlaybookFundamentals:
         assert tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"}) == []
 
     def test_insights_optin_and_digest_exist(self, tmp_path, monkeypatch):
-        """Insights (Phase A/B): consent-gated queue + developer digest CLI."""
+        """Insights: default-ON queue + developer digest CLI + opt-out."""
         monkeypatch.setattr(tg, "CFG_FILE", str(tmp_path / "cfg.json"))
         monkeypatch.setattr(tg, "INSIGHTS_DIR", str(tmp_path / "insights"))
         monkeypatch.setattr(tg, "_INSIGHTS_TOKEN_DEFAULT", "")
         monkeypatch.delenv("TUXGENIE_INSIGHTS_TOKEN", raising=False)
-        tg.save_cfg({"error_reporting": True})
+        # Unset config → still queues (default ON).
+        tg.save_cfg({})
+        assert tg._insights_enabled() is True
         assert tg._send_insight_report(
             "apt_fetch", "mirror 404",
             fields={"fix_class": "fetch"}, interactive=False) is True
         local = tg._insights_local_reports(5)
         assert local and local[0]["kind"] == "apt_fetch"
         assert local[0]["suggested_fix_class"] == "fetch"
+        tg.save_cfg({"error_reporting": False})
+        assert tg._insights_enabled() is False
         src = open(os.path.join(ROOT, "tuxgenie.py"), encoding="utf-8").read()
         assert "--insights-digest" in src
         assert "feat_insights_digest" in src
         assert "_offer_insight_after_failure" in src
+        assert "_insights_maybe_announce_default" in src
         privacy = open(os.path.join(ROOT, "PRIVACY.md"), encoding="utf-8").read().lower()
         assert "insights" in privacy and "write-only" in privacy
+        assert "on by default" in privacy or "default on" in privacy
 
     def test_closed_loop_outcome_and_strategy_circuit_breaker(self, monkeypatch, tmp_path):
         # Wave 1: Nouveau HW GL is success without nvidia-smi.

@@ -1952,19 +1952,20 @@ class TestErrorReporting:
         assert ev["tags"]["provider"] == "gemini"
         assert ev["release"] == f"tuxgenie@{tg.__version__}"
 
-    def test_send_is_consent_gated(self):
+    def test_send_is_opt_out_gated(self):
         sent = []
         tg._sentry_fire = lambda ep, ev: sent.append(ev)
         tg._SENTRY_DSN = "https://pub@o1.ingest.sentry.io/2"
-        # Undecided + non-interactive → must NOT send (and must not prompt).
+        # Unset → default ON (may send).
         tg.save_cfg({})
-        assert tg._send_error_report("E", "E: x", "d", interactive=False) is False
-        assert sent == []
+        assert tg._send_error_report("E", "E: x", "d", interactive=False) is True
+        assert len(sent) == 1
         # Explicitly opted out → must NOT send.
+        sent.clear()
         tg.save_cfg({"error_reporting": False})
         assert tg._send_error_report("E", "E: x", "d", interactive=False) is False
         assert sent == []
-        # Opted in → sends exactly one event.
+        # Explicitly ON → sends.
         tg.save_cfg({"error_reporting": True})
         assert tg._send_error_report("E", "E: x", "d", interactive=False) is True
         assert len(sent) == 1
@@ -1999,7 +2000,7 @@ class TestErrorReporting:
 
 
 class TestInsights:
-    """Opt-in Insights → local queue + optional GitHub Issues (Phase A/B)."""
+    """Default-ON Insights → local queue + optional GitHub Issues."""
 
     def setup_method(self):
         self._orig_cfg = tg.CFG_FILE
@@ -2030,19 +2031,39 @@ class TestInsights:
         assert os.path.expanduser("~") not in report["detail"]
         assert "~" in report["detail"] or "/home/<user>" in report["detail"]
 
-    def test_send_insight_consent_gated(self):
+    def test_send_insight_default_on_opt_out(self):
         fired = []
         tg._insights_github_fire = lambda r: fired.append(r) or True
+        # Unset → default ON, local queue (no token).
         tg.save_cfg({})
-        assert tg._send_insight_report("x", "t", interactive=False) is False
-        assert fired == []
-        tg.save_cfg({"error_reporting": False})
-        assert tg._send_insight_report("x", "t", interactive=False) is False
-        tg.save_cfg({"error_reporting": True})
-        # No token → still True (local queue only).
-        assert tg._send_insight_report("playbook", "leftover", interactive=False) is True
+        assert tg._insights_enabled() is True
+        assert tg._send_insight_report("x", "t", interactive=False) is True
         assert fired == []
         assert len(tg._insights_local_reports(5)) >= 1
+        # Explicit OFF.
+        tg.save_cfg({"error_reporting": False})
+        assert tg._insights_enabled() is False
+        assert tg._send_insight_report("x", "t", interactive=False) is False
+        # Explicit ON.
+        tg.save_cfg({"error_reporting": True})
+        assert tg._send_insight_report("playbook", "leftover", interactive=False) is True
+
+    def test_announce_default_persists_and_respects_off(self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "stdin", type("T", (), {"isatty": lambda self: True})())
+        tg.save_cfg({})
+        tg._insights_maybe_announce_default()
+        cfg = tg.load_cfg()
+        assert cfg.get("error_reporting") is True
+        assert cfg.get("insights_notice_shown") is True
+        out = capsys.readouterr().out
+        assert "Insights is ON by default" in out
+        # Second call is silent.
+        tg._insights_maybe_announce_default()
+        assert "Insights is ON by default" not in capsys.readouterr().out
+        # Explicit OFF → never announce / never flip.
+        tg.save_cfg({"error_reporting": False, "insights_notice_shown": False})
+        tg._insights_maybe_announce_default()
+        assert tg.load_cfg().get("error_reporting") is False
 
     def test_github_fire_skipped_without_token(self):
         tg._INSIGHTS_TOKEN_DEFAULT = ""
@@ -2086,10 +2107,11 @@ class TestTransparency:
             assert phrase in body, f"PRIVACY.md must mention '{phrase}'"
 
     def test_privacy_doc_documents_optin_error_reporting(self):
-        """Opt-in error reporting must be disclosed honestly, incl. what's NOT sent."""
+        """Insights / error reporting must be disclosed honestly, incl. what's NOT sent."""
         body = open(os.path.join(self._ROOT, "PRIVACY.md")).read().lower()
         assert "anonymous error reporting" in body
-        assert "opt-in" in body or "opt in" in body
+        assert "on by default" in body or "default on" in body
+        assert "opt-out" in body or "opt out" in body or "turn it off" in body
         # Must promise IP address is never sent — our key differentiator vs. default Sentry.
         assert "ip address" in body and "never sent" in body
         # Insights dual channel must be named so users know where reports go.

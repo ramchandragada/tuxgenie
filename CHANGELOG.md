@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.53.0
+
+Insights default ON (opt-out):
+
+- Anonymous scrubbed crash / playbook reports are **ON by default** so common failures can feed the next release faster.
+- One-time first-run notice (and one notice for existing installs); turn off anytime in Settings → `[10]`.
+- Explicit OFF is still respected. PRIVACY.md updated to match.
+
 ## 7.52.0
 
 TuxGenie Insights — opt-in feedback loop into the next release:
