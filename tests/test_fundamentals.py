@@ -1505,6 +1505,8 @@ class TestUnifiedShell:
         assert 'id="pulse"' in html
         assert "system-pulse" in html
         assert "window.__setPulse" in html
+        assert 'id="gpuWarn"' in html
+        assert "soft_render" in html
         assert "action-cards" in html
         assert "flex-wrap: wrap" in html
         assert "qa-row" in html
@@ -1554,6 +1556,11 @@ class TestUnifiedShell:
         assert "compose_home_actions" in src
         assert "This desktop" in src or "de_home_actions" in src
         assert "_apply_light_chrome" in src
+        # Soft-GL: Python pushes pulse (JS bridge alone stalls on llvmpipe)
+        assert "_kick_webkit_pulse_once" in src
+        assert "_on_wk_pulse_tick" in src
+        assert "_run_webview_js" in src
+        assert "gl_renderer_info" in open(os.path.join(ROOT, "tuxgenie.py")).read()
         # Ubuntu / Debian GUI polish — no color-mix; always-light deck (ignore desktop dark)
         assert "color-mix(" not in html
         assert "Ubuntu Sans" in html
@@ -1616,7 +1623,7 @@ class TestUnifiedShell:
         for key in ("cpu_pct", "cpu_label", "mem_pct", "mem_label",
                     "disk_pct", "disk_label", "pc_title", "pc_label",
                     "cpu_warn", "mem_warn", "disk_warn", "actions",
-                    "self_rss_mb"):
+                    "self_rss_mb", "soft_render", "gl_renderer", "gpu_hint"):
             assert key in p, key
         assert set(p["actions"]) >= {"cpu", "mem", "disk", "pc"}
         kws = tg.menu_keyword_map()
@@ -1627,12 +1634,37 @@ class TestUnifiedShell:
         assert 0 <= float(p["disk_pct"]) <= 100
         assert float(p["self_rss_mb"]) >= 0
         assert p["pc_title"]
-        assert " · " in p["pc_label"]
-        # os.uname() must populate kernel/arch (no platform import dependency)
-        left, _, right = p["pc_label"].partition(" · ")
-        assert left and left != "?"
-        assert right and right != "?"
+        assert isinstance(p["soft_render"], bool)
+        if p["soft_render"]:
+            assert p["actions"]["pc"] == "drivers"
+            assert "Software" in p["pc_label"] or p["gpu_hint"]
+        else:
+            assert " · " in p["pc_label"]
+            # os.uname() must populate kernel/arch (no platform import dependency)
+            left, _, right = p["pc_label"].partition(" · ")
+            assert left and left != "?"
+            assert right and right != "?"
         assert tg.host_ram_gib() >= 0
+
+    def test_gl_renderer_soft_routes_pc_to_drivers(self, monkeypatch):
+        monkeypatch.setattr(
+            tg, "gl_renderer_info",
+            lambda: (True, "llvmpipe (LLVM 15.0.7, 256 bits)"))
+        monkeypatch.setattr(tg, "_cpu_percent_sample", lambda: 5.0)
+        p = tg.gui_system_pulse()
+        assert p["soft_render"] is True
+        assert p["actions"]["pc"] == "drivers"
+        assert "drivers" in tg.menu_keyword_map()
+        assert "Software" in p["pc_label"]
+        assert "software-rendered" in (p["gpu_hint"] or "").lower()
+
+    def test_gl_renderer_info_env_force_software(self, monkeypatch):
+        tg._GL_RENDERER_CACHE = None
+        monkeypatch.setenv("LIBGL_ALWAYS_SOFTWARE", "1")
+        soft, name = tg.gl_renderer_info()
+        assert soft is True
+        assert "LIBGL" in name
+        tg._GL_RENDERER_CACHE = None
 
     def test_create_deb_ships_shell_as_app(self):
         src = open(os.path.join(ROOT, "create_deb.py")).read()
@@ -2452,11 +2484,14 @@ class TestBug18UxNits:
 
     def test_pulse_labels_include_percent_used(self, monkeypatch):
         monkeypatch.setattr(tg, "_cpu_percent_sample", lambda: 12.0)
+        monkeypatch.setattr(tg, "gl_renderer_info", lambda: (False, "NVIDIA GeForce"))
         data = tg.gui_system_pulse()
         assert "used" in data["cpu_label"].lower()
         assert "%" in data["cpu_label"]
         assert "%" in data["mem_label"] and "used" in data["mem_label"].lower()
         assert "%" in data["disk_label"] and "used" in data["disk_label"].lower()
+        assert data["soft_render"] is False
+        assert data["actions"]["pc"] == "hardware"
 
     def test_smart_routing_copy_for_gemini(self, monkeypatch, capsys):
         class _GStub(tg.GeminiBackend):

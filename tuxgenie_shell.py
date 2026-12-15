@@ -20,7 +20,7 @@ import sys
 import threading
 
 APP_ID = "com.tuxgenie.TuxGenie"
-VERSION = "7.32.0"
+VERSION = "7.33.0"
 # WebKitGTK routinely eats multiple GB of RSS. On small PCs (Mint XFCE thin
 # clients, ≤8 GB laptops) prefer the GTK button deck unless the user forces
 # the modern panel with TUXGENIE_FORCE_WEBKIT=1. Also skip WebKit when
@@ -616,6 +616,16 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
     box-shadow: 0 14px 30px rgba(3,40,48,.12);
   }
   .pulse-card:active { transform: none; }
+  /* Soft-GL banner — shown when GNOME reports Software Rendering */
+  .gpu-warn {
+    margin: 6px 2px 2px; padding: 7px 10px; border-radius: 10px;
+    border: 1px solid rgba(179,71,8,.35);
+    background: linear-gradient(180deg, #fff6ee, #ffefe0);
+    color: #8a3a08; font-size: .72rem; font-weight: 700; line-height: 1.35;
+    cursor: pointer; text-align: left;
+  }
+  .gpu-warn[hidden] { display: none !important; }
+  .gpu-warn:hover { border-color: rgba(179,71,8,.55); }
   .pulse-card .k {
     font-size: .58rem; font-weight: 800; letter-spacing: .08em;
     text-transform: uppercase; color: var(--muted); margin: 1px 0 0;
@@ -1138,6 +1148,8 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
           <div class="s" id="pulsePcS">hardware →</div>
         </div>
       </div>
+      <div role="button" tabindex="0" class="gpu-warn" id="gpuWarn" hidden
+           title="Open Drivers / NVIDIA">Graphics are software-rendered — tap to fix drivers</div>
     </div>
 
     <div class="qa-head">
@@ -1283,6 +1295,16 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
     setDial("pulseCpuArc", p.cpu_pct, p.cpu_warn);
     setDial("pulseMemArc", p.mem_pct, p.mem_warn);
     setDial("pulseDiskArc", p.disk_pct, p.disk_warn);
+    const warn = document.getElementById("gpuWarn");
+    if (warn) {
+      if (p.soft_render) {
+        warn.hidden = false;
+        warn.textContent = p.gpu_hint ||
+          "Graphics are software-rendered — tap to fix drivers";
+      } else {
+        warn.hidden = true;
+      }
+    }
   };
 
   function runPulse(card) {
@@ -1294,10 +1316,21 @@ def _shell_html(version: str, store_apps: list, ai_apps: list, pulse_ms: int = 8
     post({ op: "run", kind: "kw", payload: kw });
   }
   document.getElementById("pulseWrap").addEventListener("click", (e) => {
+    if (e.target.closest("#gpuWarn")) {
+      setStatus("<strong>Starting</strong> — Drivers / NVIDIA");
+      post({ op: "run", kind: "kw", payload: "drivers" });
+      return;
+    }
     runPulse(e.target.closest("[data-pulse]"));
   });
   document.getElementById("pulseWrap").addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.target.closest("#gpuWarn")) {
+      e.preventDefault();
+      setStatus("<strong>Starting</strong> — Drivers / NVIDIA");
+      post({ op: "run", kind: "kw", payload: "drivers" });
+      return;
+    }
     const card = e.target.closest("[data-pulse]");
     if (!card) return;
     e.preventDefault();
@@ -1729,6 +1762,7 @@ class UnifiedShell:
         self._left = None
         self._wk_finished = False
         self._deck_fallback_done = False
+        self._wk_pulse_armed = False  # Python-driven pulse (don't rely only on JS bridge)
         self._pulse_widgets = None  # GTK light-deck CPU/mem/disk/PC labels
         self._pulse_actions = {
             "cpu": "health", "mem": "health", "disk": "disk", "pc": "hardware",
@@ -1903,13 +1937,7 @@ class UnifiedShell:
         payload_ai = json.dumps(ai, ensure_ascii=False)
         js = "window.__setCatalog && window.__setCatalog(%s, %s);" % (
             payload_store, payload_ai)
-        try:
-            self.webview.run_javascript(js, None, None, None)
-        except Exception:
-            try:
-                self.webview.evaluate_javascript(js, -1, None, None, None, None, None)
-            except Exception as e:
-                print("tuxgenie-app: catalog JS push failed:", e, file=sys.stderr)
+        self._run_webview_js(js, "catalog")
         return False
 
     def _on_size(self, _w, alloc):
@@ -1993,8 +2021,14 @@ class UnifiedShell:
         ucm = view.get_user_content_manager()
         ucm.register_script_message_handler("tuxgenie")
         ucm.connect("script-message-received::tuxgenie", self._on_webkit_msg)
+        # Older WebKit2GTK builds fire the undetailed signal only.
+        try:
+            ucm.connect("script-message-received", self._on_webkit_msg)
+        except Exception:
+            pass
         # Slower pulse on mid-RAM boxes that still use WebKit.
         pulse_ms = 15000 if _host_ram_gib() < 12 else 8000
+        self._wk_pulse_ms = pulse_ms
         html = _shell_html(VERSION, self._store_apps, self._ai_apps, pulse_ms=pulse_ms)
         try:
             view.connect("load-changed", self._on_wk_load)
@@ -2021,10 +2055,35 @@ class UnifiedShell:
         if not finished:
             return
         self._wk_finished = True
+        # Push pulse from Python — JS→Python postMessage can stall on
+        # software-GL WebKit (GNOME "Software Rendering"), leaving dials at —.
+        try:
+            self.GLib.timeout_add(150, self._kick_webkit_pulse_once)
+        except Exception:
+            self._refresh_pulse_async()
+        if not self._wk_pulse_armed:
+            self._wk_pulse_armed = True
+            try:
+                ms = int(getattr(self, "_wk_pulse_ms", 8000) or 8000)
+                self.GLib.timeout_add(max(3000, ms), self._on_wk_pulse_tick)
+            except Exception:
+                pass
         try:
             self.GLib.timeout_add(700, self._wk_check_blank, view)
         except Exception:
             pass
+
+    def _kick_webkit_pulse_once(self):
+        if self.webview is None or self._deck_fallback_done:
+            return False
+        self._refresh_pulse_async()
+        return False
+
+    def _on_wk_pulse_tick(self):
+        if self.webview is None or self._deck_fallback_done:
+            return False
+        self._refresh_pulse_async()
+        return True
 
     def _on_wk_failed(self, _view, _event, _uri, _err):
         self._swap_deck_to_gtk(
@@ -2237,14 +2296,10 @@ class UnifiedShell:
         if self.webview is None:
             return False
         payload = json.dumps(rows, ensure_ascii=False)
-        js = "window.__setInstalled && window.__setInstalled(%s);" % payload
-        try:
-            self.webview.run_javascript(js, None, None, None)
-        except Exception:
-            try:
-                self.webview.evaluate_javascript(js, -1, None, None, None, None, None)
-            except Exception as e:
-                print("tuxgenie-app: JS push failed:", e, file=sys.stderr)
+        lit = json.dumps(payload, ensure_ascii=False)
+        js = ("window.__setInstalled && window.__setInstalled(JSON.parse(%s));"
+              % lit)
+        self._run_webview_js(js, "installed")
         return False
 
     def _refresh_pulse_async(self):
@@ -2260,20 +2315,42 @@ class UnifiedShell:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _run_webview_js(self, js: str, label: str = "JS") -> bool:
+        """Run JS in the deck. Prefer evaluate_javascript (WebKit2GTK 4.1+).
+
+        On software-GL hosts, run_javascript sometimes returns without applying
+        the script — try both APIs and report only if both fail.
+        """
+        if self.webview is None:
+            return False
+        errors = []
+        # WebKit2GTK 4.1+
+        try:
+            self.webview.evaluate_javascript(
+                js, -1, None, None, None, None, None)
+            return True
+        except Exception as e:
+            errors.append(e)
+        try:
+            self.webview.run_javascript(js, None, None, None)
+            return True
+        except Exception as e:
+            errors.append(e)
+        if errors:
+            print("tuxgenie-app: %s push failed: %s" % (label, errors[-1]),
+                  file=sys.stderr)
+        return False
+
     def _push_pulse(self, data):
         """Update WebKit and/or GTK light-deck pulse widgets."""
         self._push_pulse_gtk(data)
         if self.webview is None:
             return False
+        # JSON.parse(string) avoids rare WebKit literal-parse quirks on soft GL.
         payload = json.dumps(data or {}, ensure_ascii=False)
-        js = "window.__setPulse && window.__setPulse(%s);" % payload
-        try:
-            self.webview.run_javascript(js, None, None, None)
-        except Exception:
-            try:
-                self.webview.evaluate_javascript(js, -1, None, None, None, None, None)
-            except Exception as e:
-                print("tuxgenie-app: pulse JS push failed:", e, file=sys.stderr)
+        lit = json.dumps(payload, ensure_ascii=False)
+        js = ("window.__setPulse && window.__setPulse(JSON.parse(%s));" % lit)
+        self._run_webview_js(js, "pulse")
         return False
 
     def _push_pulse_gtk(self, data):

@@ -1,5 +1,14 @@
 # Changelog
 
+## 7.33.0
+
+Unified Shell pulse dials no longer stick on `—` under software rendering:
+
+- Python pushes CPU/RAM/Disk/PC stats when WebKit finishes loading (and on a timer) — no longer depends only on the JS→Python bridge.
+- Prefer `evaluate_javascript` for deck updates (more reliable on WebKit2GTK 4.1 + llvmpipe).
+- Detect GNOME “Software Rendering” (llvmpipe/softpipe/…) and show a Drivers banner; PC dial opens `drivers`.
+- Fits Zorin/Ubuntu boxes with discrete GPUs but no drivers (e.g. i5-12400F + NVIDIA).
+
 ## 7.32.0
 
 Lightweight recovery mode (TuxGenie stays usable when the PC is already low on RAM):
