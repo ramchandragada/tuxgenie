@@ -12957,7 +12957,7 @@ def _crisis_nvidia_collect() -> dict:
         ("nvidia_smi","nvidia-smi 2>&1 | head -20 || true"),
         ("modules",   "lsmod 2>/dev/null | grep -iE 'nvidia|nouveau' || true"),
         ("driver_k",  "lspci -k 2>/dev/null | grep -A3 -iE 'VGA|3D|NVIDIA' || true"),
-        ("ubuntu_drv","ubuntu-drivers devices 2>/dev/null | head -20 || true"),
+        ("ubuntu_drv","ubuntu-drivers devices 2>/dev/null | head -30 || true"),
         ("glx",       "glxinfo 2>/dev/null | grep -iE 'renderer|vendor' | head -5 || true"),
         ("secure",    "mokutil --sb-state 2>/dev/null || true"),
         # Half-configured nvidia-dkms (common on Zorin/Ubuntu after a kernel bump)
@@ -12965,6 +12965,8 @@ def _crisis_nvidia_collect() -> dict:
         ("dpkg_nv",   "dpkg -l 'nvidia-*' 2>/dev/null | head -40 || true"),
         ("dkms",      "dkms status 2>/dev/null | head -20 || true"),
         ("dpkg_audit","dpkg --audit 2>/dev/null | head -20 || true"),
+        ("uname",     "uname -r"),
+        ("headers",   "dpkg -l \"linux-headers-$(uname -r)\" 2>/dev/null | tail -1 || true"),
     ])
 
 
@@ -12996,6 +12998,37 @@ def _gl_is_software(results: dict) -> bool:
     return any(s in glx for s in ("llvmpipe", "softpipe", "swrast", "software rasterizer"))
 
 
+def _nvidia_driver_series_from_text(text: str) -> list:
+    """Numeric driver branches mentioned (470, 535, …)."""
+    return sorted({int(n) for n in re.findall(r"nvidia-driver-(\d+)", text or "")})
+
+
+def _nvidia_legacy_max470(results: dict) -> bool:
+    """True when this GPU's proprietary path tops out at the 470 branch.
+
+    GeForce GT 710 (GK208 / Kepler) is the common case on Zorin/Ubuntu: Additional
+    Drivers correctly recommends nvidia-driver-470. Newer branches (535/550) do
+    not support that GPU — never \"upgrade\" them away from 470.
+    """
+    blob = " ".join([
+        results.get("gpu") or "",
+        results.get("driver_k") or "",
+        results.get("ubuntu_drv") or "",
+        results.get("dpkg_nv") or "",
+    ]).lower()
+    if re.search(r"gt\s*710|gk208|kepler", blob):
+        return True
+    series = _nvidia_driver_series_from_text(results.get("ubuntu_drv") or "")
+    if series and max(series) <= 470:
+        return True
+    # Installed/selected 470 with no newer recommendation listed.
+    if "nvidia-driver-470" in blob:
+        ud = _nvidia_driver_series_from_text(results.get("ubuntu_drv") or "")
+        if not ud or max(ud) <= 470:
+            return True
+    return False
+
+
 def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
     plan = []
     gpu = (results.get("gpu") or "") + (results.get("driver_k") or "")
@@ -13006,6 +13039,7 @@ def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
     pm = (bctx.get("pkg_mgr") or "apt").strip()
     soft = _gl_is_software(results)
     broken = _broken_nvidia_apt_pkgs(results) if pm == "apt" else []
+    legacy470 = _nvidia_legacy_max470(results) if pm == "apt" else False
     nvidia_ok = (
         "NVIDIA-SMI" in smi
         and "failed" not in smi.lower()
@@ -13017,21 +13051,68 @@ def _crisis_nvidia_build_plan(results: dict, bctx: dict) -> list:
         return []  # drivers already working (HW GL + healthy packages)
     if "nouveau" in mods and "nvidia" not in mods:
         plan = []  # install proprietary below
-    # Apt cannot install a new driver while half-configured nvidia-dkms* exists —
-    # clear those first (Zorin 18 / Ubuntu after a kernel bump; Electron blank UI).
-    if pm == "apt" and broken:
-        pkgs = " ".join(shlex.quote(p) for p in broken)
+
+    if pm == "apt" and legacy470:
+        # GT 710 / Kepler: 470 is the only proprietary driver. Do NOT install 535/550.
+        kver = (results.get("uname") or "").strip() or "$(uname -r)"
+        hdr_ok = "ii" in ((results.get("headers") or "")[:3])
+        if not hdr_ok:
+            plan.append((
+                "Install kernel headers so NVIDIA 470 DKMS can build",
+                f"sudo apt-get update -q && sudo apt-get install -y "
+                f"linux-headers-{kver} build-essential dkms",
+                "moderate",
+                "nvidia-dkms-470 must compile against this kernel. Missing headers "
+                "is the usual reason Additional Drivers looks fine but modules fail.",
+            ))
+        if broken:
+            # Reconfigure / reinstall 470 — do not purge-and-jump to a newer branch.
+            pkgs = " ".join(shlex.quote(p) for p in broken)
+            plan.append((
+                "Repair half-configured NVIDIA 470 packages (legacy GPU)",
+                f"sudo dpkg --configure -a || true; "
+                f"sudo apt-get -y -f install || true; "
+                f"sudo apt-get install -y --reinstall nvidia-dkms-470 nvidia-driver-470 || "
+                f"sudo apt-get install -y --reinstall {pkgs}",
+                "moderate",
+                "This GPU (e.g. GeForce GT 710) only supports proprietary driver 470. "
+                "Additional Drivers already selected it — the module just failed to "
+                "build for this kernel. Reinstall rebuilds DKMS; do not switch to 535+.",
+            ))
+        else:
+            plan.append((
+                "Rebuild / reinstall NVIDIA 470 for this kernel",
+                "sudo apt-get update -q && "
+                "sudo apt-get install -y --reinstall nvidia-dkms-470 nvidia-driver-470 && "
+                "sudo dkms autoinstall || true",
+                "moderate",
+                "Keeps the recommended 470 driver (last proprietary for GT 710 / Kepler). "
+                "Reboot after. If the build still fails, this kernel is too new for 470 — "
+                "use Nouveau or boot an older kernel; 535/550 will not drive this GPU.",
+            ))
         plan.append((
-            "Clear broken NVIDIA packages blocking apt",
-            f"sudo apt-get -y remove --purge {pkgs} || "
-            f"sudo dpkg --remove --force-remove-reinstreq {pkgs}; "
-            f"sudo apt-get -y -f install || true",
-            "moderate",
-            "Half-configured nvidia-dkms / nvidia-driver packages make every apt "
-            "command fail and leave apps on software rendering (blank buttons, "
-            "missing text). Clearing them unblocks Drivers / Updates.",
+            "Explain Nouveau fallback if 470 still won't build",
+            "echo 'If nvidia-dkms-470 still fails after reboot: this kernel may be too "
+            "new for legacy 470. Options: (1) Software & Updates → Additional Drivers → "
+            "Nouveau (open source), or (2) boot an older kernel from GRUB. "
+            "Do NOT install nvidia-driver-535/550 — they do not support GT 710.'",
+            "safe",
+            "Honest fallback for Kepler cards when DKMS cannot compile.",
         ))
-    if pm == "apt":
+    elif pm == "apt":
+        # Modern GPUs: clear broken packages, then recommended / current branch.
+        if broken:
+            pkgs = " ".join(shlex.quote(p) for p in broken)
+            plan.append((
+                "Clear broken NVIDIA packages blocking apt",
+                f"sudo apt-get -y remove --purge {pkgs} || "
+                f"sudo dpkg --remove --force-remove-reinstreq {pkgs}; "
+                f"sudo apt-get -y -f install || true",
+                "moderate",
+                "Half-configured nvidia-dkms / nvidia-driver packages make every apt "
+                "command fail and leave apps on software rendering (blank buttons, "
+                "missing text). Clearing them unblocks Drivers / Updates.",
+            ))
         if "driver" in (results.get("ubuntu_drv") or "").lower():
             plan.append((
                 "Install Ubuntu's recommended NVIDIA driver",
