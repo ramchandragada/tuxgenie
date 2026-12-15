@@ -1619,6 +1619,12 @@ class TestUnifiedShell:
         assert 'Gtk.Label(label="Apps")' in src or 'label="Apps"' in src
         assert "window, frame, paned, box, headerbar" not in src
         assert "menuitem:hover" in src
+        # Light notebook + Ask — no charcoal strip from dark GTK themes
+        assert "notebook > header" in src
+        assert "button.tg-ask" in src
+        assert 'add_class("tg-ask")' in src
+        assert "entry:focus" in src
+        assert "no charcoal strip" in src
 
     def test_gui_system_pulse_shape(self):
         p = tg.gui_system_pulse()
