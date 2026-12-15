@@ -1020,9 +1020,82 @@ class TestCrisisPlaybookFundamentals:
             "nvidia_smi": "NVIDIA-SMI 535.54.03",
             "modules": "nvidia",
             "ubuntu_drv": "",
+            "glx": "OpenGL renderer string: NVIDIA GeForce GTX",
+            "dpkg_nv": "ii  nvidia-driver-535",
+            "dpkg_audit": "",
             "secure": "",
         }
         assert tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"}) == []
+
+    def test_nvidia_plan_clears_broken_dkms_before_install(self):
+        # Modern GPU: half-configured packages → purge, then recommended branch.
+        results = {
+            "gpu": "01:00.0 VGA compatible controller: NVIDIA Corporation GA106",
+            "driver_k": "Kernel driver in use: nvidia",
+            "nvidia_smi": "NVIDIA-SMI has failed because it couldn't communicate",
+            "modules": "",
+            "ubuntu_drv": "driver   : nvidia-driver-535 - distro non-free recommended",
+            "glx": "OpenGL renderer string: llvmpipe (LLVM 15.0.7)",
+            "dpkg_nv": "iF  nvidia-dkms-535  535.54.03\niU  nvidia-driver-535  535.54.03",
+            "dpkg_audit": "The following packages are only half configured:\n nvidia-dkms-535",
+            "dkms": "",
+            "secure": "SecureBoot disabled",
+        }
+        assert "nvidia-dkms-535" in tg._broken_nvidia_apt_pkgs(results)
+        plan = tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"})
+        assert plan
+        assert "remove --purge" in plan[0][1] and "nvidia-dkms-535" in plan[0][1]
+        assert any("ubuntu-drivers" in row[1] for row in plan)
+        for _d, cmd, _r, _w in plan:
+            assert not tg.is_dangerous(cmd), cmd
+
+    def test_nvidia_gt710_repairs_470_never_upgrades(self):
+        # Zorin Additional Drivers correctly recommends 470 for GT 710 (Kepler).
+        # Broken DKMS must rebuild 470 — never jump to 535/550 (unsupported).
+        results = {
+            "gpu": "01:00.0 VGA compatible controller: NVIDIA Corporation "
+                   "GK208B [GeForce GT 710]",
+            "driver_k": "Kernel driver in use: nvidia",
+            "nvidia_smi": "NVIDIA-SMI has failed because it couldn't communicate",
+            "modules": "",
+            "ubuntu_drv": "driver   : nvidia-driver-470 - distro non-free recommended\n"
+                          "driver   : nvidia-driver-470-server - distro non-free\n"
+                          "driver   : xserver-xorg-video-nouveau - distro free builtin",
+            "glx": "OpenGL renderer string: llvmpipe (LLVM 15.0.7)",
+            "dpkg_nv": "iF  nvidia-dkms-470  470.256.02\niU  nvidia-driver-470  470.256.02",
+            "dpkg_audit": "The following packages are only half configured:\n nvidia-dkms-470",
+            "dkms": "",
+            "uname": "7.0.0-44-generic",
+            "headers": "un  linux-headers-7.0.0-44-generic",
+            "secure": "SecureBoot disabled",
+        }
+        assert tg._nvidia_legacy_max470(results) is True
+        plan = tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"})
+        cmds = " ".join(row[1] for row in plan)
+        assert "linux-headers-7.0.0-44-generic" in cmds
+        assert "nvidia-dkms-470" in cmds and "--reinstall" in cmds
+        # May mention 535/550 in the warning echo — must not apt-install them.
+        assert "install -y nvidia-driver-535" not in cmds
+        assert "install -y nvidia-driver-550" not in cmds
+        assert "Nouveau" in " ".join(row[0] + row[1] + row[3] for row in plan)
+        for _d, cmd, _r, _w in plan:
+            assert not tg.is_dangerous(cmd), cmd
+
+    def test_nvidia_plan_when_smi_ok_but_soft_gl(self):
+        results = {
+            "gpu": "NVIDIA Corporation GA106",
+            "driver_k": "nvidia",
+            "nvidia_smi": "NVIDIA-SMI 535.54.03",
+            "modules": "nvidia",
+            "ubuntu_drv": "driver   : nvidia-driver-535 - distro non-free recommended",
+            "glx": "OpenGL renderer string: llvmpipe",
+            "dpkg_nv": "ii  nvidia-driver-535",
+            "dpkg_audit": "",
+            "secure": "",
+        }
+        plan = tg._crisis_nvidia_build_plan(results, {"pkg_mgr": "apt"})
+        assert plan and any("ubuntu-drivers" in row[1] or "nvidia-driver" in row[1]
+                            for row in plan)
 
     def test_bad_update_plan_fixes_packages(self):
         results = {

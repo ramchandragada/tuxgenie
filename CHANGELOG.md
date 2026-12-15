@@ -1,5 +1,14 @@
 # Changelog
 
+## 7.39.0
+
+Drivers: honest NVIDIA repair for Zorin / Ubuntu (incl. GT 710 / Kepler):
+
+- Detect half-configured `nvidia-dkms*` packages that block apt and leave Electron apps on soft GL (blank buttons).
+- **Legacy GPUs (GeForce GT 710 / GK208 / only-470 recommended):** keep proprietary **470** — install kernel headers, reinstall/rebuild `nvidia-dkms-470`, explain Nouveau/older-kernel fallback. Never install 535/550 (unsupported). Additional Drivers already selecting 470 is correct.
+- **Modern GPUs:** purge broken packages, then `ubuntu-drivers autoinstall` (or 535/550).
+- Software GL (llvmpipe) still counts as not-OK even if `nvidia-smi` prints a banner.
+
 ## 7.38.0
 
 Honest app uninstall when apt is blocked by broken NVIDIA DKMS:
