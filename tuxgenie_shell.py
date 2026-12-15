@@ -20,7 +20,7 @@ import sys
 import threading
 
 APP_ID = "com.tuxgenie.TuxGenie"
-VERSION = "7.34.0"
+VERSION = "7.35.0"
 # WebKitGTK routinely eats multiple GB of RSS. On small PCs (Mint XFCE thin
 # clients, ≤8 GB laptops) prefer the GTK button deck unless the user forces
 # the modern panel with TUXGENIE_FORCE_WEBKIT=1. Also skip WebKit when
@@ -1874,7 +1874,12 @@ class UnifiedShell:
         return True
 
     def _apply_light_chrome(self):
-        """Keep GTK chrome light even when the desktop theme is dark."""
+        """Keep GTK chrome light even when the desktop theme is dark.
+
+        Zorin/Ubuntu Adwaita-dark (or mixed themes) paint notebook tabs and
+        GtkEntry charcoal — a dark band on an otherwise light left panel.
+        Force tabs, entries, and Ask to the same teal-light surface.
+        """
         try:
             css = self.Gtk.CssProvider()
             css.load_from_data(
@@ -1893,6 +1898,67 @@ class UnifiedShell:
                 menuitem:hover, menuitem:prelight, menuitem:selected {
                   background-color: #d7eef0;
                   color: #102028;
+                }
+                /* Notebook: Home / Apps / AI - no charcoal strip */
+                notebook {
+                  background-color: #f4f8fb;
+                  border: none;
+                  color: #102028;
+                }
+                notebook > header {
+                  background-color: #eef5f8;
+                  border: none;
+                  border-bottom: 1px solid #d5e3ea;
+                  padding: 4px 8px 0;
+                }
+                notebook > header > tabs > tab {
+                  background-color: transparent;
+                  color: #5c7380;
+                  border: none;
+                  border-radius: 10px 10px 0 0;
+                  padding: 8px 14px;
+                  min-width: 4em;
+                }
+                notebook > header > tabs > tab:hover {
+                  background-color: #e0f2f4;
+                  color: #102028;
+                }
+                notebook > header > tabs > tab:checked,
+                notebook > header > tabs > tab:checked:hover {
+                  background-color: #ffffff;
+                  color: #063642;
+                  font-weight: bold;
+                  box-shadow: inset 0 -2px 0 #0a8a96;
+                }
+                notebook > stack {
+                  background-color: #f4f8fb;
+                }
+                /* Ask + search fields - match pulse cards, not theme-dark */
+                entry {
+                  background-color: #ffffff;
+                  color: #102028;
+                  border: 1px solid #d5e3ea;
+                  border-radius: 10px;
+                  padding: 8px 12px;
+                  caret-color: #0a8a96;
+                }
+                entry:focus {
+                  border-color: #0a8a96;
+                  box-shadow: 0 0 0 2px rgba(10,138,150,.18);
+                }
+                entry placeholder {
+                  color: #8aa0ac;
+                }
+                button.tg-ask {
+                  background-color: #0a8a96;
+                  color: #ffffff;
+                  border: none;
+                  border-radius: 10px;
+                  padding: 8px 16px;
+                  font-weight: bold;
+                }
+                button.tg-ask:hover {
+                  background-color: #087a85;
                 }
                 button.tg-pulse {
                   background-color: #ffffff;
@@ -2558,6 +2624,10 @@ class UnifiedShell:
         self._entry.set_placeholder_text("my wifi is not working")
         self._entry.connect("activate", self._on_ask)
         btn = Gtk.Button(label="Ask →")
+        try:
+            btn.get_style_context().add_class("tg-ask")
+        except Exception:
+            pass
         btn.connect("clicked", self._on_ask)
         ask_row.pack_start(self._entry, True, True, 0)
         ask_row.pack_start(btn, False, False, 0)

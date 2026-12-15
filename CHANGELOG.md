@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.35.0
+
+Light panel chrome — no more dark tab / Ask strip:
+
+- Force notebook tabs (Home / Apps / AI) and text entries to the same light teal surface as the rest of the left panel.
+- Ask button uses brand teal (`tg-ask`) instead of theme-dark charcoal.
+- Fixes the ugly dark band on Zorin/Ubuntu when the desktop theme paints GTK widgets dark.
+
 ## 7.34.0
 
 Light-panel pulse meters after WebKit blank fallback:
