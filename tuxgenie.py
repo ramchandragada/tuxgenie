@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.52.0"
+__version__ = "7.53.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -2473,9 +2473,9 @@ def feat_settings(backend, bctx, slog):
         print(f"  {DIM}Local Ollama:{R}  {YELLOW}not detected{R}  "
               f"{DIM}— install from menu 99, then Settings → 8 → Ollama{R}")
     report_state = cfg.get("error_reporting", None)
-    report_tag = (C(" ON", GREEN) if report_state is True
-                  else C(" OFF", YELLOW) if report_state is False else C(" NOT SET", DIM))
-    print(f"  {DIM}Anonymous Insights (scrubbed, opt-in):{R}{report_tag}")
+    # Default ON (None or True). Explicit False is the only OFF.
+    report_tag = (C(" OFF", YELLOW) if report_state is False else C(" ON", GREEN))
+    print(f"  {DIM}Anonymous Insights (scrubbed, default ON):{R}{report_tag}")
     if backend._session_input_tokens > 0:
         print(f"  {DIM}{backend.session_cost_estimate()}{R}")
     print(f"\n  {C('[1]',CYAN)} Change API key")
@@ -2490,7 +2490,7 @@ def feat_settings(backend, bctx, slog):
     print(f"  {C('[7]',CYAN)} Toggle auto-approve  {DIM}(run AI commands without asking — advanced){R}")
     print(f"  {C('[8]',CYAN)} Switch AI provider  {DIM}(Gemini · Groq · Z.ai · SambaNova · OpenRouter · Ollama · Claude){R}")
     print(f"  {C('[9]',CYAN)} Toggle auto-switch on limits  {DIM}(fall back between free providers — never Claude){R}")
-    print(f"  {C('[10]',CYAN)} Toggle Insights  {DIM}(scrubbed crashes & playbook failures → next release — OFF by default){R}")
+    print(f"  {C('[10]',CYAN)} Toggle Insights  {DIM}(scrubbed crashes & playbook failures → next release — ON by default){R}")
     print(f"  {C('[q]',DIM)} Back to menu")
     try:
         ch = input(f"\n  {BOLD}Choice:{R} ").strip()
@@ -2732,8 +2732,10 @@ def feat_settings(backend, bctx, slog):
         else:
             ok("Auto-switch OFF — TuxGenie stays on your chosen provider and shows the limit message instead.")
     elif ch == "10":
-        new_state = load_cfg().get("error_reporting", False) is not True
-        save_cfg({"error_reporting": new_state})
+        # Default ON when unset; only explicit False is off.
+        currently_on = load_cfg().get("error_reporting", None) is not False
+        new_state = not currently_on
+        save_cfg({"error_reporting": new_state, "insights_notice_shown": True})
         if new_state:
             ok("Insights ON — thank you! Scrubbed crashes & playbook failures help the next release.")
             print(f"  {DIM}Sent: version · distro · Python · provider · fix-class · scrubbed error text.")
@@ -6681,23 +6683,53 @@ def _sentry_fire(endpoint, event):
     except Exception:
         pass
 
+def _insights_enabled() -> bool:
+    """Insights default ON. Explicit False is the only opt-out."""
+    return load_cfg().get("error_reporting", None) is not False
+
+
+def _insights_maybe_announce_default() -> None:
+    """One-time first-run notice: Insights is ON; turn off in Settings → [10].
+
+    Does not ask y/n — informs once, then persists error_reporting=True.
+    Users who already chose OFF are left alone.
+    """
+    try:
+        cfg = load_cfg()
+        if cfg.get("error_reporting") is False:
+            return
+        if cfg.get("insights_notice_shown"):
+            # Persist default ON if still unset (upgrade path).
+            if cfg.get("error_reporting") is None:
+                save_cfg({"error_reporting": True})
+            return
+        if sys.stdin.isatty():
+            print(f"\n  {CYAN}{BOLD}Insights is ON by default{R}  "
+                  f"{DIM}(helps the next TuxGenie release){R}")
+            print(f"  {DIM}Anonymous scrubbed reports: version · distro · Python ·")
+            print(f"  provider · fix-class · error text. NEVER prompts, commands,")
+            print(f"  files, keys, emails, hostname, or IP.{R}")
+            print(f"  {DIM}Turn off anytime: Settings → [10]  ·  Details: PRIVACY.md{R}")
+        save_cfg({"error_reporting": True, "insights_notice_shown": True})
+    except Exception:
+        pass
+
+
 def _error_reporting_consent():
-    """One-time opt-in prompt (with a full 'see exactly what's sent' preview).
-    Returns True/False and remembers the choice in config.
-    Gates both Sentry crash ingest and TuxGenie Insights (GitHub Issues)."""
-    print(f"\n  {CYAN}{BOLD}Help improve TuxGenie for everyone?{R}")
-    print(f"  {DIM}TuxGenie Insights can queue an anonymous, secret-scrubbed report so")
-    print(f"  this gets fixed in a future update — no need to file anything yourself.{R}")
-    print(f"  {DIM}Included: version · distro · Python · AI provider · fix-class ·")
-    print(f"  scrubbed error text.  NEVER: prompts, raw commands, files, API keys,")
-    print(f"  emails, hostname, or IP. Default is OFF until you say yes.{R}")
+    """Legacy helper: preview sample payload; used if something still asks.
+    Default policy is ON — this only runs when code explicitly wants a choice."""
+    print(f"\n  {CYAN}{BOLD}TuxGenie Insights{R}")
+    print(f"  {DIM}Anonymous, secret-scrubbed reports (default ON). Turn off in")
+    print(f"  Settings → [10] anytime. Included: version · distro · Python ·")
+    print(f"  provider · fix-class · scrubbed error text. NEVER: prompts, raw")
+    print(f"  commands, files, API keys, emails, hostname, or IP.{R}")
     while True:
         try:
-            ans = input(f"\n  Send anonymous Insights reports? "
-                        f"[{C('y',GREEN,BOLD)} / {C('n',DIM)} / "
-                        f"{C('s',CYAN,BOLD)}=see exactly what's sent]: ").strip().lower()
+            ans = input(f"\n  Keep Insights ON? "
+                        f"[{C('y',GREEN,BOLD)}=keep on / {C('n',DIM)}=turn off / "
+                        f"{C('s',CYAN,BOLD)}=see sample]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
-            ans = "n"
+            ans = "y"
         if ans in ("s", "see", "show"):
             sample = _build_insight_report(
                 "playbook", "Example: NVIDIA playbook leftover",
@@ -6707,26 +6739,27 @@ def _error_reporting_consent():
             print(f"\n  {DIM}Exactly this JSON would be queued / filed — nothing else:{R}")
             print(textwrap.indent(json.dumps(sample, indent=2), "    "))
             continue
-        enabled = ans in ("y", "yes")
-        save_cfg({"error_reporting": enabled})
+        enabled = ans not in ("n", "no")
+        save_cfg({"error_reporting": enabled, "insights_notice_shown": True})
         if enabled:
-            ok("Insights are ON. Thank you! Turn off anytime in Settings → [10].")
+            ok("Insights stay ON. Turn off anytime in Settings → [10].")
         else:
-            info("Insights stay OFF. You can turn them on anytime in Settings → [10].")
+            info("Insights OFF. You can turn them on anytime in Settings → [10].")
         return enabled
 
 def _send_error_report(exc_type_name, summary, detail, feature="", tags=None, interactive=True):
-    """Report a scrubbed error if the user has opted in. Returns True if sent.
+    """Report a scrubbed error when Insights is enabled (default ON).
     Dual channel: Sentry (crash aggregate) + Insights GitHub Issue / local queue.
-    Asks for consent once, only in an interactive terminal — never prompts in
-    one-shot/piped runs."""
-    state = load_cfg().get("error_reporting", None)
-    if state is None:
-        if not (interactive and sys.stdin.isatty()):
-            return False   # don't interrupt a non-interactive run to ask
-        state = _error_reporting_consent()
-    if not state:
+    Explicit Settings opt-out (error_reporting=False) blocks all sends."""
+    del interactive  # default-ON: no consent prompt on the send path
+    if not _insights_enabled():
         return False
+    # Persist default so upgrades don't keep an unset key forever.
+    if load_cfg().get("error_reporting") is None:
+        try:
+            save_cfg({"error_reporting": True})
+        except Exception:
+            pass
     sent = False
     ep = _sentry_endpoint()
     if ep is not None:
@@ -6759,9 +6792,10 @@ def _report_error_from_exc(exc, feature="", tags=None, interactive=True):
                               feature=feature, tags=tags, interactive=interactive)
 
 
-# ── TuxGenie Insights (opt-in → private GitHub Issues + local queue) ──────────
+# ── TuxGenie Insights (default ON → private GitHub Issues + local queue) ─────
 # Complements Sentry crash ingest: structured playbook/upgrade failures land as
 # labeled Issues so the developer can digest them before each release.
+# Default ON with a one-time notice; Settings → [10] opts out.
 # Token is WRITE-ONLY (issues:write on the inbox repo). Override with
 # TUXGENIE_INSIGHTS_TOKEN / TUXGENIE_INSIGHTS_REPO, or
 # /usr/share/tuxgenie/insights_token (injected at package build when set).
@@ -6929,14 +6963,15 @@ def _insights_github_fire(report: dict) -> bool:
 
 def _send_insight_report(kind: str, title: str, fields: dict = None,
                          detail: str = "", interactive: bool = True) -> bool:
-    """Opt-in Insights report → local queue + GitHub Issue (if token set)."""
-    state = load_cfg().get("error_reporting", None)
-    if state is None:
-        if not (interactive and sys.stdin.isatty()):
-            return False
-        state = _error_reporting_consent()
-    if not state:
+    """Insights report → local queue + GitHub Issue (if token set). Default ON."""
+    del interactive  # default-ON: no consent prompt on the send path
+    if not _insights_enabled():
         return False
+    if load_cfg().get("error_reporting") is None:
+        try:
+            save_cfg({"error_reporting": True})
+        except Exception:
+            pass
     report = _build_insight_report(kind, title, fields, detail)
     path = _insights_queue_save(report)
     if not path:
@@ -6948,21 +6983,18 @@ def _send_insight_report(kind: str, title: str, fields: dict = None,
 
 def _offer_insight_after_failure(kind: str, title: str, fields: dict = None,
                                  detail: str = "") -> None:
-    """Prompt once per failure if unset; send if opted in. Never raises."""
+    """Queue/send when Insights enabled (default ON). Never raises."""
     if not sys.stdin.isatty():
         return
     try:
-        state = load_cfg().get("error_reporting", None)
-        if state is False:
+        if not _insights_enabled():
             return
-        if state is not True:
-            print(f"\n  {DIM}This looks like something TuxGenie should learn from "
-                  f"for a future update.{R}")
         ok_send = _send_insight_report(
-            kind, title, fields=fields, detail=detail, interactive=True)
+            kind, title, fields=fields, detail=detail, interactive=False)
         if ok_send and _insights_token():
-            ok("Insight report sent (scrubbed). Thank you — this feeds the next release.")
-        elif load_cfg().get("error_reporting") is True:
+            ok("Insight report sent (scrubbed) — feeds the next release. "
+               "Settings → [10] to turn Insights off.")
+        elif ok_send:
             info("Insight saved locally (developer channel not configured on this build).")
     except Exception:
         pass
@@ -18812,8 +18844,16 @@ def first_run_check():
     Dangerous operations are always blocked.
     Press {BOLD}Ctrl-C{R} anytime to stop.
 
+  {CYAN}{BOLD}📡 Insights is ON by default{R}
+    Anonymous scrubbed crash & playbook reports help the next release.
+    Turn off anytime in {BOLD}Settings → [10]{R}. Details: PRIVACY.md
+
   {DIM}Type {BOLD}help{R}{DIM} anytime to see tips.{R}
 """)
+    try:
+        save_cfg({"error_reporting": True, "insights_notice_shown": True})
+    except Exception:
+        pass
 
     # Offer first-time setup wizard (Ubuntu-complete on Debian-family)
     bctx = base_ctx()
@@ -19713,6 +19753,8 @@ def main():
 
     # ── Interactive mode ──────────────────────────────────────────────────────
     first_run_check()
+    # Existing installs: one-time notice that Insights is now default ON.
+    _insights_maybe_announce_default()
     quick_health_check()
     # Wave 4 — auto-verify GPU/driver work that needed a reboot.
     try:
