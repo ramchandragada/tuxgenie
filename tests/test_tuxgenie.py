@@ -1628,6 +1628,13 @@ class TestOsUpgradeHonesty:
     def test_no_new_release_text(self):
         assert tg._no_new_release("Checking for a new Ubuntu release\nNo new release found.\n")
         assert tg._no_new_release("NO NEW RELEASE FOUND")
+        lts = (
+            "Checking for a new Ubuntu release\n"
+            "There is no development version of an LTS available.\n"
+            "To upgrade to the latest non-LTS development release\n"
+            "set Prompt=normal in /etc/update-manager/release-upgrades.\n"
+        )
+        assert tg._no_new_release(lts)
         assert not tg._no_new_release("New release '26.04' available.")
         assert not tg._no_new_release("")
 
@@ -1663,6 +1670,27 @@ class TestOsUpgradeHonesty:
         assert "MAJOR upgrade" not in out
         assert "already" in out.lower() or "latest" in out.lower()
 
+    def test_feat_os_upgrade_ubuntu_lts_no_next_lts(self, capsys, monkeypatch):
+        """26.04 LTS with Prompt=lts: no next LTS yet — must not scare with 256."""
+        blob = (
+            "Checking for a new Ubuntu release\n"
+            "There is no development version of an LTS available.\n"
+            "To upgrade to the latest non-LTS development release\n"
+            "set Prompt=normal in /etc/update-manager/release-upgrades.\n"
+        )
+        monkeypatch.setattr(tg, "_debian_flavour", lambda osr=None: "ubuntu")
+        monkeypatch.setattr(tg, "_os_upgrade_own_distro", lambda flavour=None: None)
+        # Probe used to classify this as "unknown" because the phrase differed.
+        monkeypatch.setattr(tg, "_probe_release_upgrade", lambda: ("unknown", blob))
+        monkeypatch.setattr(tg.os, "system", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("dru")))
+        monkeypatch.setattr(tg, "run_cmd_live", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("apt")))
+        tg.feat_os_upgrade(None, {"pkg_mgr": "apt", "os": "Ubuntu 26.04.1 LTS"}, [])
+        out = capsys.readouterr().out
+        assert "256" not in out
+        assert "MAJOR upgrade" not in out
+        assert "already" in out.lower() or "latest" in out.lower()
+        assert "[12]" in out
+
     def test_run_dist_upgrade_zorin_does_not_launch(self, capsys, monkeypatch):
         monkeypatch.setattr(tg, "_debian_flavour", lambda osr=None: "zorin")
         monkeypatch.setattr(tg.shutil, "which", lambda n: "/usr/bin/do-release-upgrade")
@@ -1683,6 +1711,23 @@ class TestOsUpgradeHonesty:
         out = capsys.readouterr().out
         assert "256" not in out
         assert "already" in out.lower() or "latest" in out.lower()
+
+    def test_probe_classifies_lts_no_next_as_current(self, monkeypatch):
+        blob = (
+            "Checking for a new Ubuntu release\n"
+            "There is no development version of an LTS available.\n"
+        )
+        monkeypatch.setattr(tg.shutil, "which", lambda n: "/usr/bin/do-release-upgrade")
+
+        class _R:
+            returncode = 1
+            stdout = blob
+            stderr = ""
+
+        monkeypatch.setattr(tg.subprocess, "run", lambda *a, **k: _R())
+        status, out = tg._probe_release_upgrade()
+        assert status == "current"
+        assert "no development version of an LTS" in out
 
 
 class TestUpdateHonesty:

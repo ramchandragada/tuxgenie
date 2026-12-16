@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.54.0
+
+[13] Upgrade OS — Ubuntu LTS already current:
+
+- On LTS, `do-release-upgrade` says there is no development version of an LTS (next LTS not out yet) instead of “No new release found”.
+- [13] now treats that as already current, skips the MAJOR-upgrade scare, and no longer reports exit code 256 as a failed OS upgrade.
+- Everyday patches stay on [12] Check for Updates.
+
 ## 7.53.0
 
 Insights default ON (opt-out):
