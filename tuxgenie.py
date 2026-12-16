@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.53.0"
+__version__ = "7.54.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -5276,9 +5276,18 @@ def _system_update_cmd_for_phrase(text: str):
 
 
 def _no_new_release(text):
-    """True when Ubuntu's upgrader reports the machine is already current."""
+    """True when Ubuntu's upgrader reports the machine is already current.
+
+    LTS installs with Prompt=lts print a different sentence when the next LTS
+    is not out yet ("no development version of an LTS") — that is success, not
+    a failed upgrade.
+    """
     t = (text or "").lower()
-    return "no new release found" in t
+    return (
+        "no new release found" in t
+        or "no development version of an lts" in t
+        or "there is no development version of an lts" in t
+    )
 
 
 # Distros that ship their own major-version path. Ubuntu's do-release-upgrade
@@ -5362,9 +5371,15 @@ def _os_upgrade_report_own(own, os_str=""):
     info(f"A new {name} version will show up here when {name} publishes it.")
 
 
-def _os_upgrade_report_current(os_str=""):
+def _os_upgrade_report_current(os_str="", probe_blob=""):
     label = os_str or "This system"
     ok(f"{label} is already the latest release.")
+    blob = (probe_blob or "").lower()
+    if "lts" in (label + " " + blob).lower() or "no development version of an lts" in blob:
+        info("This LTS stays on the LTS track. The next major LTS is not out yet.")
+        print(f"  {DIM}Interim (non-LTS) releases are not offered from [13] — "
+              f"that would leave LTS. Ubuntu only enables that if you set "
+              f"Prompt=normal yourself.{R}")
     info("Use [12] Check for Updates for everyday package updates — nothing more to do.")
 
 
@@ -5384,9 +5399,17 @@ def _run_dist_upgrade():
         return
 
     status, blob = _probe_release_upgrade()
-    if status == "current":
+    if status == "current" or _no_new_release(blob):
         print()
-        _os_upgrade_report_current()
+        _os_upgrade_report_current(probe_blob=blob)
+        return
+    if status != "available":
+        warn("Could not confirm a new Ubuntu release is available.")
+        if blob:
+            for line in blob.splitlines():
+                if line.strip():
+                    print(f"  {DIM}{line.strip()}{R}")
+        info("Nothing was changed. Use [12] for package updates, or retry [13] later.")
         return
 
     print(f"\n  {BG_NAVY}{BWHITE}{BOLD}  🚀 Ubuntu Distribution Upgrade  {R}\n")
@@ -5449,7 +5472,7 @@ def _run_dist_upgrade():
         except Exception:
             status2, blob2 = "unknown", ""
         if status2 == "current" or _no_new_release(blob2):
-            _os_upgrade_report_current()
+            _os_upgrade_report_current(probe_blob=blob2)
             return
     warn(f"Upgrade exited with code {rc}. Some steps may need attention.")
     info("Check the log: /var/log/dist-upgrade/main.log")
@@ -9323,9 +9346,17 @@ def feat_os_upgrade(backend, bctx, slog):
             _os_upgrade_report_own(own, os_str)
             return
         status, blob = _probe_release_upgrade()
-        if status == "current":
+        if status == "current" or _no_new_release(blob):
             print()
-            _os_upgrade_report_current(os_str)
+            _os_upgrade_report_current(os_str, probe_blob=blob)
+            return
+        if status != "available":
+            warn("Could not confirm a new Ubuntu release is available.")
+            if blob:
+                for line in (blob or "").splitlines():
+                    if line.strip():
+                        print(f"  {DIM}{line.strip()}{R}")
+            info("Nothing was changed. Use [12] for package updates, or retry [13] later.")
             return
 
     if pkg != 'pacman':
@@ -9374,7 +9405,11 @@ def feat_os_upgrade(backend, bctx, slog):
             status2, blob2 = _probe_release_upgrade()
             if status2 == "current" or _no_new_release(blob2):
                 print()
-                _os_upgrade_report_current(os_str)
+                _os_upgrade_report_current(os_str, probe_blob=blob2)
+                return
+            if status2 != "available":
+                warn("Could not confirm a new Ubuntu release is available after updates.")
+                info("Package updates finished. No OS upgrade was started.")
                 return
             # Ubuntu: hand off to do-release-upgrade for a proper interactive upgrade
             print(f"\n  {CYAN}Step 3/3 — Starting Ubuntu release upgrade…{R}")
@@ -9387,7 +9422,7 @@ def feat_os_upgrade(backend, bctx, slog):
             elif rc in (1, 256):
                 status3, blob3 = _probe_release_upgrade()
                 if status3 == "current" or _no_new_release(blob3):
-                    _os_upgrade_report_current(os_str)
+                    _os_upgrade_report_current(os_str, probe_blob=blob3)
                 else:
                     warn(f"Upgrade finished with code {rc}. Review the output above for details.")
                     print(f"  {DIM}You can retry later with: sudo do-release-upgrade{R}")

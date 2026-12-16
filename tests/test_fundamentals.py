@@ -2202,6 +2202,28 @@ class TestGuiAppStoreRouting:
         assert seen == ["VLC Media Player"]
 
 
+class TestOsUpgradeFundamentals:
+    """[13] must not treat an already-current LTS as a failed OS upgrade."""
+
+    def test_lts_no_next_release_is_current(self, capsys, monkeypatch):
+        blob = (
+            "Checking for a new Ubuntu release\n"
+            "There is no development version of an LTS available.\n"
+            "To upgrade to the latest non-LTS development release\n"
+            "set Prompt=normal in /etc/update-manager/release-upgrades.\n"
+        )
+        assert tg._no_new_release(blob)
+        monkeypatch.setattr(tg, "_debian_flavour", lambda osr=None: "ubuntu")
+        monkeypatch.setattr(tg, "_os_upgrade_own_distro", lambda flavour=None: None)
+        monkeypatch.setattr(tg, "_probe_release_upgrade", lambda: ("unknown", blob))
+        monkeypatch.setattr(tg.os, "system", lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError("must not launch do-release-upgrade")))
+        tg.feat_os_upgrade(None, {"pkg_mgr": "apt", "os": "Ubuntu 26.04.1 LTS"}, [])
+        out = capsys.readouterr().out
+        assert "256" not in out
+        assert "MAJOR upgrade" not in out
+
+
 class TestUpdateCheckFundamentals:
     """[12] Check for Updates must not kill apt at 120s, orphan the process, or
     treat a dpkg lock / timeout as 'fully updated' or 'N still pending'."""
