@@ -207,6 +207,13 @@ class TestCatalogFundamentals:
         assert "npm install" not in claude[0][0]
         assert "claude --version" in claude[0][0] or "claude" in claude[0][0]
         assert claude[0][1] is False  # native installer is user-level
+        desk = tg._catalog_install_plan({"name": "Claude Desktop"}, {"pkg_mgr": "apt"})
+        assert desk and any("claude-desktop" in step[0] for step in desk)
+        assert any("downloads.claude.ai/claude-desktop" in step[0] for step in desk)
+        names = {e["name"] for e in tg.AI_CATALOG}
+        assert "Claude Desktop" in names and "Claude Code" in names
+        ids = [e["id"] for e in tg.AI_CATALOG]
+        assert ids == list(range(1, len(ids) + 1))
         codex = tg._catalog_install_plan({"name": "OpenAI Codex CLI"}, {"pkg_mgr": "apt"})
         assert "chatgpt.com/codex/install.sh" in codex[0][0]
         copilot = tg._catalog_install_plan({"name": "GitHub Copilot CLI"}, {"pkg_mgr": "apt"})
