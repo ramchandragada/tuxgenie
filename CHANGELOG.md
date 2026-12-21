@@ -1,5 +1,14 @@
 # Changelog
 
+## 7.55.0
+
+AI coding CLIs install without Node.js or the AI:
+
+- **Claude Code** uses Anthropic's native installer (`claude.ai/install.sh`) — command is `claude`, not `claude-code`.
+- **Codex CLI** and **Copilot CLI** use their official standalone installers (no npm required).
+- **Gemini CLI** installs Node/npm if needed, then a **user-level** npm global (no `sudo npm`).
+- Health check ignores AppImage mounts (`/tmp/.mount_*`) that always look 100% full.
+
 ## 7.54.0
 
 [13] Upgrade OS — Ubuntu LTS already current:

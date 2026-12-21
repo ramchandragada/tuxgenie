@@ -201,6 +201,20 @@ class TestCatalogFundamentals:
         assert gpt4all and "io.gpt4all.gpt4all" in gpt4all[0]
         cursor = tg._catalog_install_plan({"name": "Cursor"}, {"pkg_mgr": "apt"})
         assert cursor and any("cursor" in step[0].lower() for step in cursor)
+        # Coding CLIs must not depend on a preinstalled npm (exit 127 on Zorin).
+        claude = tg._catalog_install_plan({"name": "Claude Code"}, {"pkg_mgr": "apt"})
+        assert claude and "claude.ai/install.sh" in claude[0][0]
+        assert "npm install" not in claude[0][0]
+        assert "claude --version" in claude[0][0] or "claude" in claude[0][0]
+        assert claude[0][1] is False  # native installer is user-level
+        codex = tg._catalog_install_plan({"name": "OpenAI Codex CLI"}, {"pkg_mgr": "apt"})
+        assert "chatgpt.com/codex/install.sh" in codex[0][0]
+        copilot = tg._catalog_install_plan({"name": "GitHub Copilot CLI"}, {"pkg_mgr": "apt"})
+        assert "gh.io/copilot-install" in copilot[0][0]
+        gemini = tg._catalog_install_plan({"name": "Gemini CLI"}, {"pkg_mgr": "apt"})
+        assert "@google/gemini-cli" in gemini[0][0]
+        assert "sudo npm" not in gemini[0][0]
+        assert ".npm-global" in gemini[0][0]
 
     def test_snap_only_apps_have_cross_distro_fallback(self, monkeypatch):
         # Helix / Android Studio used to be snap-only (broken on many non-Ubuntu

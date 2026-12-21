@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.54.0"
+__version__ = "7.55.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -11453,18 +11453,54 @@ def startup_update_check():
 # ═══════════════════════════════════════════════════════════════════════════════
 #  SECTION 7 — PROACTIVE STARTUP HEALTH CHECK
 # ═══════════════════════════════════════════════════════════════════════════════
+def _disk_mount_ignored(mount: str, filesystem: str = "") -> bool:
+    """True for mounts that are not real user disks (AppImages, snaps, tmpfs).
+
+    AppImage squashfs mounts live at /tmp/.mount_* and always report 100% full
+    — that is not a disk emergency.
+    """
+    m = mount or ""
+    f = (filesystem or "").lower()
+    if not m:
+        return True
+    if m in ("/proc", "/sys", "/dev", "/run") or m.startswith(
+            ("/proc/", "/sys/", "/dev/", "/run/", "/snap/")):
+        return True
+    if "/tmp/.mount_" in m or m.startswith("/tmp/.mount_"):
+        return True
+    if f in ("tmpfs", "devtmpfs", "squashfs", "overlay", "aufs",
+             "efivarfs", "fuse.portal"):
+        return True
+    if "tmpfs" in m or "udev" in m:
+        return True
+    return False
+
+
+def _disk_full_issues(df_text: str, threshold: int = 90) -> list:
+    """Parse `df -Ph` / `df -P` and return human alerts for real disks only."""
+    issues = []
+    for line in (df_text or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        fs = parts[0]
+        used_pct = parts[4].replace("%", "")
+        mount = " ".join(parts[5:])
+        if _disk_mount_ignored(mount, fs):
+            continue
+        if used_pct.isdigit() and int(used_pct) >= threshold:
+            issues.append(f"Disk {mount} is {parts[4]} full!")
+    return issues
+
+
 def quick_health_check():
     """5-second scan — warns about critical issues on startup."""
     issues = []
 
-    # Disk > 90% — use df -P for POSIX-standard fixed columns
+    # Disk > 90% — use df -P for POSIX-standard fixed columns.
+    # Skip AppImage / snap / tmpfs mounts (always "full", not a real disk).
     try:
-        for line in _r("df -Ph").splitlines()[1:]:
-            parts = line.split()
-            if len(parts) >= 6:
-                used_pct = parts[4].replace("%", "")
-                if used_pct.isdigit() and int(used_pct) >= 90:
-                    issues.append(f"Disk {parts[5]} is {parts[4]} full!")
+        issues.extend(_disk_full_issues(_r("df -Ph"), 90))
     except Exception:
         pass
 
@@ -11511,7 +11547,7 @@ def _weekly_digest(force: bool = False):
             if len(parts) < 2:
                 continue
             mount = parts[1] if len(parts) >= 2 else ""
-            if any(skip in mount for skip in ("/proc", "/sys", "/dev", "/run", "udev", "tmpfs", "snap")):
+            if _disk_mount_ignored(mount):
                 continue
             pct_s = parts[0].replace("%", "")
             if pct_s.isdigit() and int(pct_s) >= 60:
@@ -15097,6 +15133,60 @@ def _distro_adapt_prompt(install_prompt: str, bctx: dict) -> str:
     return note + install_prompt
 
 
+def _native_cli_install_script(url: str, binary: str, hint: str = "") -> str:
+    """User-level official installer (no Node/npm, no sudo). Verify `binary`."""
+    extra = hint.replace("'", "'\\''") if hint else ""
+    return (
+        "set -e; "
+        "export PATH=\"$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; "
+        f"curl -fsSL {shlex.quote(url)} | bash; "
+        "export PATH=\"$HOME/.local/bin:$PATH\"; "
+        f"command -v {shlex.quote(binary)} >/dev/null; "
+        f"{shlex.quote(binary)} --version; "
+        + (f"echo {shlex.quote(extra)}; " if extra else "")
+        + "true"
+    )
+
+
+def _npm_user_cli_script(pkg: str, binary: str, min_node: int = 20) -> str:
+    """Install an npm CLI into ~/.npm-global (never `sudo npm`).
+
+    Distro Node is tried first; NodeSource LTS is the apt fallback when the
+    installed Node is missing or older than `min_node`.
+    """
+    return (
+        "set -e; "
+        "export PATH=\"$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\"; "
+        "_node_ok() { "
+        "command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 || return 1; "
+        "maj=$(node -p 'process.versions.node.split(\".\")[0]' 2>/dev/null || echo 0); "
+        f"[ \"$maj\" -ge {int(min_node)} ]; "
+        "}; "
+        "if ! _node_ok; then "
+        "if command -v apt-get >/dev/null 2>&1; then "
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get update -q; "
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs npm || true; "
+        "elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y nodejs npm || true; "
+        "elif command -v pacman >/dev/null 2>&1; then sudo pacman -S --noconfirm nodejs npm || true; "
+        "elif command -v zypper >/dev/null 2>&1; then sudo zypper --non-interactive install -y nodejs npm || true; "
+        "elif command -v apk >/dev/null 2>&1; then sudo apk add nodejs npm || true; "
+        "fi; fi; "
+        "if ! _node_ok && command -v apt-get >/dev/null 2>&1; then "
+        "curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash -; "
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs; "
+        "fi; "
+        "_node_ok; "
+        "mkdir -p \"$HOME/.npm-global\"; "
+        "npm config set prefix \"$HOME/.npm-global\"; "
+        f"(npm install -g --allow-scripts={shlex.quote(pkg)} {shlex.quote(pkg)} "
+        f"|| npm install -g {shlex.quote(pkg)}); "
+        "export PATH=\"$HOME/.npm-global/bin:$PATH\"; "
+        f"command -v {shlex.quote(binary)} >/dev/null; "
+        f"{shlex.quote(binary)} --version; "
+        "echo 'If a new terminal cannot find the command, add ~/.npm-global/bin to PATH.'"
+    )
+
+
 # Deterministic install methods for catalog apps — so a KNOWN app installs
 # without calling the AI (faster, free, works offline, no rate limits, and can't
 # be got wrong by the model). Keyed by exact catalog name.
@@ -15575,10 +15665,18 @@ _CATALOG_INSTALL = {
                                  "key": "https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/windsurf.gpg",
                                  "repo": "https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/apt stable main",
                                  "pkg": "windsurf"}},
-    "Claude Code":      {"script": "npm install -g @anthropic-ai/claude-code"},
-    "OpenAI Codex CLI": {"script": "npm install -g @openai/codex"},
-    "Gemini CLI":       {"script": "npm install -g @google/gemini-cli"},
-    "GitHub Copilot CLI": {"script": "npm install -g @github/copilot"},
+    "Claude Code":      {"script": _native_cli_install_script(
+                            "https://claude.ai/install.sh", "claude",
+                            "Start with: claude   (the command is claude, not claude-code).")},
+    "OpenAI Codex CLI": {"script": _native_cli_install_script(
+                            "https://chatgpt.com/codex/install.sh", "codex",
+                            "Start with: codex")},
+    "Gemini CLI":       {"script": _npm_user_cli_script(
+                            "@google/gemini-cli", "gemini", 20),
+                         "script_root": True},
+    "GitHub Copilot CLI": {"script": _native_cli_install_script(
+                            "https://gh.io/copilot-install", "copilot",
+                            "Start with: copilot")},
     "Aider":            {"script": "pipx install aider-chat || "
                                    "(python3 -m pip install --user pipx && python3 -m pipx ensurepath && "
                                    "python3 -m pipx install aider-chat)"},
@@ -16847,10 +16945,10 @@ AI_CATALOG = [
     {"id": 2,  "name": "Windsurf",              "cat": "AI Editors",      "prompt": "Install Windsurf, the agentic AI code editor. Use the official apt repo: add the key from https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/windsurf.gpg, add the deb source 'https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/apt stable main', then apt update && apt install windsurf. If that URL has changed, get current instructions from https://windsurf.com/download.", "desc": "Agentic AI code editor"},
     {"id": 3,  "name": "Zed",                   "cat": "AI Editors",      "prompt": "Install Zed, the fast open-source code editor with built-in AI, using the official installer: curl -f https://zed.dev/install.sh | sh.", "desc": "Fast open-source editor with AI"},
     # ── Coding AI (CLIs & agents) ───────────────────────────────────────────────
-    {"id": 4,  "name": "Claude Code",           "cat": "Coding AI",       "prompt": "Install Anthropic's Claude Code CLI globally via npm (npm install -g @anthropic-ai/claude-code). Make sure Node.js LTS is installed first. Tell the user to set the ANTHROPIC_API_KEY env var afterwards.", "desc": "Anthropic's terminal coding agent"},
-    {"id": 5,  "name": "OpenAI Codex CLI",      "cat": "Coding AI",       "prompt": "Install OpenAI Codex CLI, a terminal coding agent, globally via npm: npm install -g @openai/codex. Ensure Node.js LTS is installed first, then tell the user to sign in or set their OpenAI API key.", "desc": "OpenAI's terminal coding agent"},
-    {"id": 6,  "name": "Gemini CLI",            "cat": "Coding AI",       "prompt": "Install Google's Gemini CLI globally via npm: npm install -g @google/gemini-cli. Ensure Node.js 18+ is installed first.", "desc": "Google Gemini AI in your terminal"},
-    {"id": 7,  "name": "GitHub Copilot CLI",    "cat": "Coding AI",       "prompt": "Install GitHub's agentic Copilot CLI via npm: npm install -g @github/copilot (needs Node.js 22+); it launches with the 'copilot' command. Do NOT use the retired 'gh extension install github/gh-copilot' — that is deprecated.", "desc": "GitHub's agentic AI coding CLI"},
+    {"id": 4,  "name": "Claude Code",           "cat": "Coding AI",       "prompt": "Install Anthropic's Claude Code with the official native installer: curl -fsSL https://claude.ai/install.sh | bash. Do NOT use npm unless the native installer fails. The command is `claude` (not `claude-code`). Verify with `claude --version`. Tell the user to run `claude` and sign in — no sudo, no Node.js required.", "desc": "Anthropic's terminal coding agent"},
+    {"id": 5,  "name": "OpenAI Codex CLI",      "cat": "Coding AI",       "prompt": "Install OpenAI Codex CLI with the official installer: curl -fsSL https://chatgpt.com/codex/install.sh | sh. The command is `codex`. Do not require Node.js unless the native installer fails (then npm install -g @openai/codex). Tell the user to sign in.", "desc": "OpenAI's terminal coding agent"},
+    {"id": 6,  "name": "Gemini CLI",            "cat": "Coding AI",       "prompt": "Install Google's Gemini CLI: ensure Node.js 20+ and npm, then npm install -g @google/gemini-cli into a user prefix (~/.npm-global) — never sudo npm. The command is `gemini`.", "desc": "Google Gemini AI in your terminal"},
+    {"id": 7,  "name": "GitHub Copilot CLI",    "cat": "Coding AI",       "prompt": "Install GitHub Copilot CLI with the official script: curl -fsSL https://gh.io/copilot-install | bash. The command is `copilot`. Do NOT use the retired 'gh extension install github/gh-copilot'. npm (@github/copilot) is only a fallback.", "desc": "GitHub's agentic AI coding CLI"},
     {"id": 8,  "name": "Aider",                 "cat": "Coding AI",       "prompt": "Install aider-chat (the AI pair-programmer for the terminal). Prefer pipx (pipx install aider-chat) so it lives in its own venv. Make sure pipx and Python 3 are installed first.", "desc": "AI pair-programmer in your terminal"},
     {"id": 9,  "name": "Goose",                 "cat": "Coding AI",       "prompt": "Install Goose, the open-source on-machine AI agent (Agentic AI Foundation), using the official installer: curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash. Docs are at goose-docs.ai.", "desc": "Open-source local AI agent"},
     {"id": 10, "name": "Cline",                 "cat": "Coding AI",       "prompt": "Install Cline, the autonomous AI coding agent for VS Code: code --install-extension saoudrizwan.claude-dev. Install VS Code first if it isn't present.", "desc": "Autonomous AI agent for VS Code"},

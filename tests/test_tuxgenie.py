@@ -752,15 +752,7 @@ class TestDfParsing:
     The fix was: use df -Ph for POSIX fixed columns (always 6 fields).
     """
     def _parse_df(self, output):
-        """Replicate the parsing logic from quick_health_check."""
-        issues = []
-        for line in output.splitlines()[1:]:
-            parts = line.split()
-            if len(parts) >= 6:
-                used_pct = parts[4].replace("%", "")
-                if used_pct.isdigit() and int(used_pct) >= 90:
-                    issues.append(f"Disk {parts[5]} is {parts[4]} full!")
-        return issues
+        return tg._disk_full_issues(output, 90)
 
     def test_detects_full_disk(self):
         df_out = (
@@ -787,6 +779,17 @@ class TestDfParsing:
         )
         issues = self._parse_df(df_out)
         assert len(issues) == 2
+
+    def test_ignores_appimage_and_tmpfs_mounts(self):
+        df_out = (
+            "Filesystem      Size  Used Avail Use% Mounted on\n"
+            "/dev/nvme0n1p3  117G   12G   99G  11% /\n"
+            "tmpfs           584M  1.6M  583M   1% /run\n"
+            "/tmp/.mount_WisprFCpBNDL  80M   80M     0 100% /tmp/.mount_WisprFCpBNDL\n"
+            "/dev/loop3       50M   50M     0 100% /snap/core/1\n"
+        )
+        assert self._parse_df(df_out) == []
+        assert tg._disk_mount_ignored("/tmp/.mount_WisprFCpBNDL", "/tmp/.mount_Wispr")
 
 
 # ── shlex quoting in feat_perms ───────────────────────────────────────────────
