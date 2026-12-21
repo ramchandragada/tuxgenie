@@ -37,7 +37,7 @@ try:
 except ImportError:
     _HAS_TERMIOS = False
 
-__version__ = "7.55.0"
+__version__ = "7.56.0"
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Anthropic SDK (auto-installed on first run if missing) ────
@@ -15667,7 +15667,31 @@ _CATALOG_INSTALL = {
                                  "pkg": "windsurf"}},
     "Claude Code":      {"script": _native_cli_install_script(
                             "https://claude.ai/install.sh", "claude",
-                            "Start with: claude   (the command is claude, not claude-code).")},
+                            "Start with: claude   (terminal agent — not the Claude Desktop app).")},
+    "Claude Desktop":   {"deb": {"name": "claude-desktop",
+                                 "key": "https://downloads.claude.ai/claude-desktop/key.asc",
+                                 "repo": "https://downloads.claude.ai/claude-desktop/apt/stable stable main",
+                                 "pkg": "claude-desktop",
+                                 "arch": "amd64,arm64"},
+                         "script": "set -e; "
+                                   "if command -v apt-get >/dev/null 2>&1; then "
+                                   "sudo apt-get update -q; "
+                                   "sudo apt-get install -y curl gnupg; "
+                                   "sudo install -m 0755 -d /etc/apt/keyrings; "
+                                   "curl -fsSL https://downloads.claude.ai/claude-desktop/key.asc "
+                                   "| sudo gpg --dearmor -o /etc/apt/keyrings/claude-desktop.gpg; "
+                                   "sudo chmod a+r /etc/apt/keyrings/claude-desktop.gpg; "
+                                   "echo 'deb [arch=amd64,arm64 signed-by=/etc/apt/keyrings/claude-desktop.gpg] "
+                                   "https://downloads.claude.ai/claude-desktop/apt/stable stable main' "
+                                   "| sudo tee /etc/apt/sources.list.d/claude-desktop.list >/dev/null; "
+                                   "sudo apt-get update -q; "
+                                   "sudo apt-get install -y claude-desktop; "
+                                   "echo 'Open Claude from the app menu, or run: claude-desktop'; "
+                                   "exit 0; fi; "
+                                   "echo 'Claude Desktop on Linux is officially Ubuntu/Debian (.deb) only.' >&2; "
+                                   "echo 'On other distros use the Claude Code CLI: curl -fsSL https://claude.ai/install.sh | bash' >&2; "
+                                   "exit 1",
+                         "script_root": True},
     "OpenAI Codex CLI": {"script": _native_cli_install_script(
                             "https://chatgpt.com/codex/install.sh", "codex",
                             "Start with: codex")},
@@ -16015,6 +16039,10 @@ def _install_catalog_entry(entry, bctx, sudo_state):
         rc, _, err_out = run_cmd_live(cmd, sudo_password=pw, timeout=1800)
         if rc == 0:
             ok(f"{entry['name']} installed.")
+            if entry.get("name") == "Claude Desktop":
+                print(f"  {DIM}Open Claude from the app menu, or run: claude-desktop{R}")
+                print(f"  {DIM}This is the desktop chat app. Claude Code is the terminal "
+                      f"command `claude`.{R}")
             return True
         # A deliberate user cancel must STOP — never fall through to another
         # method or the AI and silently restart what they just cancelled. Ctrl-C
@@ -16194,6 +16222,7 @@ _ICON_DIRECT = {
     "Ulaa Browser": ("https://ulaa.com/favicon.ico",),
     "Windsurf": ("https://windsurf.com/favicon.ico",),
     "Claude Code": ("https://www.anthropic.com/favicon.ico",),
+    "Claude Desktop": ("https://www.anthropic.com/favicon.ico",),
     "GitHub Copilot CLI": ("https://github.githubassets.com/favicons/favicon.png",),
     "Cline": ("https://github.com/cline.png?size=128",),
     "Continue.dev": ("https://github.com/continuedev.png?size=128",),
@@ -16945,7 +16974,7 @@ AI_CATALOG = [
     {"id": 2,  "name": "Windsurf",              "cat": "AI Editors",      "prompt": "Install Windsurf, the agentic AI code editor. Use the official apt repo: add the key from https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/windsurf.gpg, add the deb source 'https://windsurf-stable.codeiumdata.com/wVxQEIWkwPUEAGf3/apt stable main', then apt update && apt install windsurf. If that URL has changed, get current instructions from https://windsurf.com/download.", "desc": "Agentic AI code editor"},
     {"id": 3,  "name": "Zed",                   "cat": "AI Editors",      "prompt": "Install Zed, the fast open-source code editor with built-in AI, using the official installer: curl -f https://zed.dev/install.sh | sh.", "desc": "Fast open-source editor with AI"},
     # ── Coding AI (CLIs & agents) ───────────────────────────────────────────────
-    {"id": 4,  "name": "Claude Code",           "cat": "Coding AI",       "prompt": "Install Anthropic's Claude Code with the official native installer: curl -fsSL https://claude.ai/install.sh | bash. Do NOT use npm unless the native installer fails. The command is `claude` (not `claude-code`). Verify with `claude --version`. Tell the user to run `claude` and sign in — no sudo, no Node.js required.", "desc": "Anthropic's terminal coding agent"},
+    {"id": 4,  "name": "Claude Code",           "cat": "Coding AI",       "prompt": "Install Anthropic's Claude Code with the official native installer: curl -fsSL https://claude.ai/install.sh | bash. Do NOT use npm unless the native installer fails. The command is `claude` (not `claude-code`). This is the TERMINAL agent, not Claude Desktop. Verify with `claude --version`. Tell the user to run `claude` and sign in — no sudo, no Node.js required.", "desc": "Terminal coding agent (not the desktop app)"},
     {"id": 5,  "name": "OpenAI Codex CLI",      "cat": "Coding AI",       "prompt": "Install OpenAI Codex CLI with the official installer: curl -fsSL https://chatgpt.com/codex/install.sh | sh. The command is `codex`. Do not require Node.js unless the native installer fails (then npm install -g @openai/codex). Tell the user to sign in.", "desc": "OpenAI's terminal coding agent"},
     {"id": 6,  "name": "Gemini CLI",            "cat": "Coding AI",       "prompt": "Install Google's Gemini CLI: ensure Node.js 20+ and npm, then npm install -g @google/gemini-cli into a user prefix (~/.npm-global) — never sudo npm. The command is `gemini`.", "desc": "Google Gemini AI in your terminal"},
     {"id": 7,  "name": "GitHub Copilot CLI",    "cat": "Coding AI",       "prompt": "Install GitHub Copilot CLI with the official script: curl -fsSL https://gh.io/copilot-install | bash. The command is `copilot`. Do NOT use the retired 'gh extension install github/gh-copilot'. npm (@github/copilot) is only a fallback.", "desc": "GitHub's agentic AI coding CLI"},
@@ -16967,9 +16996,10 @@ AI_CATALOG = [
     # ── Voice & Speech ──────────────────────────────────────────────────────────
     {"id": 20, "name": "Whisper",               "cat": "Voice & Speech",  "prompt": "Install OpenAI Whisper for offline speech-to-text via pipx (pipx install openai-whisper) and ensure ffmpeg is also installed via apt.", "desc": "Offline speech-to-text"},
     # ── Cloud AI Apps ─────────────────────────────────────────────────────────
-    {"id": 21, "name": "ChatGPT Desktop",       "cat": "Cloud AI Apps",   "prompt": "Install a ChatGPT desktop client for Linux. If no official OpenAI .deb exists yet for this distro, install the well-maintained community 'chatgpt' Snap (sudo snap install chatgpt-desktop) or a Flatpak as a clearly-labelled alternative — explain to the user it is community-maintained.", "desc": "Desktop client for OpenAI ChatGPT"},
+    {"id": 21, "name": "Claude Desktop",        "cat": "Cloud AI Apps",   "prompt": "Install Anthropic's official Claude Desktop app for Linux (beta) from the apt repo: key https://downloads.claude.ai/claude-desktop/key.asc, source 'https://downloads.claude.ai/claude-desktop/apt/stable stable main', then apt install claude-desktop. Launch from the app menu or `claude-desktop`. This is the GUI chat app — distinct from Claude Code (the `claude` terminal agent). Official Linux support is Ubuntu 22.04+/Debian 12+.", "desc": "Claude chat app (GUI) — not Claude Code"},
+    {"id": 22, "name": "ChatGPT Desktop",       "cat": "Cloud AI Apps",   "prompt": "Install a ChatGPT desktop client for Linux. If no official OpenAI .deb exists yet for this distro, install the well-maintained community 'chatgpt' Snap (sudo snap install chatgpt-desktop) or a Flatpak as a clearly-labelled alternative — explain to the user it is community-maintained.", "desc": "Desktop client for OpenAI ChatGPT"},
     # ── Starter Pack ────────────────────────────────────────────────────────────
-    {"id": 22, "name": "Local AI Starter Pack", "cat": "Starter Packs",   "prompt": "Set up a complete local AI stack on this machine in three steps: 1) Install Ollama via the official installer (https://ollama.com/install.sh). 2) Pull the llama3.2:3b model (small, fast, fits on most laptops). 3) Install Open WebUI via the official Docker container on port 3000. At the end, tell the user the local URL to open and how to start chatting.", "desc": "Ollama + Open WebUI + llama3.2:3b — zero to local AI"},
+    {"id": 23, "name": "Local AI Starter Pack", "cat": "Starter Packs",   "prompt": "Set up a complete local AI stack on this machine in three steps: 1) Install Ollama via the official installer (https://ollama.com/install.sh). 2) Pull the llama3.2:3b model (small, fast, fits on most laptops). 3) Install Open WebUI via the official Docker container on port 3000. At the end, tell the user the local URL to open and how to start chatting.", "desc": "Ollama + Open WebUI + llama3.2:3b — zero to local AI"},
 ]
 
 
@@ -18275,7 +18305,7 @@ MENU_ITEMS = [
     ("77", "apps",      "Install Apps",       "220+ app catalog (Brave, Signal, Blender, Bitwarden, Steam, SuperTuxKart…)", feat_install_apps),
     ("78", "remove",    "Remove Apps",        "Uninstall installed apps — apt/snap/flatpak, no AI, system pkgs hidden", feat_remove_apps),
     ("88", "cloud",     "Cloud Sync",         "Google Drive · Dropbox · OneDrive · S3 · WebDAV",   feat_cloud_manager),
-    ("99", "ai",        "AI Tools",           "22 tools: Cursor, Windsurf, Zed, Ollama, Claude Code, Copilot CLI…", feat_install_ai_tools),
+    ("99", "ai",        "AI Tools",           "23 tools: Cursor, Claude Desktop, Ollama, Claude Code, Copilot CLI…", feat_install_ai_tools),
     # ── LETTER SHORTCUTS ─────────────────────────────────────────
     ("s",  "settings",  "Settings",           "Configure API key and model",                    feat_settings),
     ("i",  "shell",     "Shell Integration",  "Install tg!! shortcut in your terminal",         feat_shell_integration),
@@ -18454,7 +18484,7 @@ def show_menu(compact=False):
     _cat(BG_MAGENTA, "🎁", "ONE-TAP CATALOGS", "Headline picks — install bundles by number")
     _item("77", "Install Apps",        "🎁 220+ apps: Brave, Signal, Blender, Bitwarden, Steam, games & more…")
     _item("88", "Cloud Sync",          "☁  Google Drive · Dropbox · OneDrive · S3 · WebDAV — one place")
-    _item("99", "AI Tools",            "🤖 22 tools: Cursor, Windsurf, Zed, Ollama, Claude Code, Copilot CLI, GPT4All…")
+    _item("99", "AI Tools",            "🤖 23 tools: Cursor, Claude Desktop, Ollama, Claude Code, Copilot CLI, GPT4All…")
 
     _cat(BG_RED, "🗑️ ", "UNINSTALL", "Remove software — separate from installing, always asks first")
     _item("78", "Remove Apps",         "Uninstall installed apps you no longer need — safely, no AI")

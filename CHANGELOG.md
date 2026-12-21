@@ -1,5 +1,12 @@
 # Changelog
 
+## 7.56.0
+
+Claude Desktop in the AI catalog:
+
+- **[99]** now lists **Claude Desktop** (the GUI chat app) separately from **Claude Code** (the `claude` terminal agent).
+- Installs Anthropic's official Linux `.deb` from `downloads.claude.ai` on Ubuntu/Zorin/Mint/Debian.
+
 ## 7.55.0
 
 AI coding CLIs install without Node.js or the AI:
